@@ -2,7 +2,7 @@ use crate::build::backend::{BuildBackend, BuildInfo, RunBuildArgs};
 use crate::fs;
 use crate::lua;
 use crate::rockspec;
-use crate::tree::InstallTree;
+use crate::tree::InstallSession;
 use miette::Diagnostic;
 use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
@@ -40,11 +40,11 @@ impl BuildBackend for rockspec::build::backend::Treesitter {
     #[tracing::instrument(name = "treesitter_parser::run", skip_all, level = "debug")]
     async fn run<T>(self, args: RunBuildArgs<'_, T>) -> Result<BuildInfo, Self::Err>
     where
-        T: InstallTree,
+        T: InstallSession,
     {
         let package = args.package;
         let tree = args.tree;
-        let layout = tree.layout_for(package);
+        let layout = tree.staging_layout_for(package);
         let build_dir = args.build_dir;
         let build_dir = self
             .location

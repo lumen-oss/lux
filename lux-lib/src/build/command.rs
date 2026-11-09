@@ -16,7 +16,7 @@ use crate::{
     lua,
     path::{self, Paths},
     rockspec,
-    tree::{self, InstallTree, RockLayout},
+    tree::{self, InstallSession, StagingLayout},
     variables,
 };
 
@@ -81,19 +81,18 @@ impl BuildBackend for rockspec::build::backend::Command {
     #[tracing::instrument(name = "command::run", skip_all, level = "debug")]
     async fn run<T>(self, args: RunBuildArgs<'_, T>) -> Result<BuildInfo, Self::Err>
     where
-        T: InstallTree,
+        T: InstallSession,
     {
         let package = args.package;
         let no_install = args.no_install;
         let lua = args.lua;
         let external_dependencies = args.external_dependencies;
         let config = args.config;
-        let tree = args.tree;
-        let layout = tree.layout_for(package);
+        let destination = args.tree;
+        let layout = destination.staging_layout_for(package);
         let build_dir = args.build_dir;
 
-        let build_tree = tree.build_tree(config)?;
-        let build_paths = Paths::new(&build_tree)?;
+        let build_paths = Paths::new(&destination.build_slot()?)?;
 
         if let Some(build_command) = &self.build_command {
             run_command(
@@ -128,7 +127,7 @@ impl BuildBackend for rockspec::build::backend::Command {
 #[tracing::instrument(level = "trace", skip(config, output_paths))]
 async fn run_command(
     command: &str,
-    output_paths: &RockLayout,
+    output_paths: &StagingLayout,
     lua: &lua::Installation,
     external_dependencies: &HashMap<String, ExternalDependencyInfo>,
     config: &Config,

@@ -3,7 +3,7 @@ use crate::build::{cargo, command, install};
 use crate::config::{build, Config};
 use crate::fs;
 use crate::rockspec;
-use crate::tree::InstallTree;
+use crate::tree::InstallSession;
 use miette::Diagnostic;
 use path_slash::PathBufExt;
 use std::io;
@@ -52,11 +52,12 @@ impl BuildBackend for rockspec::build::backend::RustBinary {
     #[tracing::instrument(name = "rust_binary::run", skip_all, level = "debug")]
     async fn run<T>(self, args: RunBuildArgs<'_, T>) -> Result<BuildInfo, Self::Err>
     where
-        T: InstallTree,
+        T: InstallSession,
     {
         let config = args.config;
         let build_dir = args.build_dir;
-        let layout = args.tree.layout_for(args.package);
+        let layout = args.tree.staging_layout_for(args.package);
+        let final_layout = args.tree.layout_for(args.package);
 
         let mut install_args = vec!["install", "--root", ".", "--bins"];
         if config.build_profile() == build::Profile::Dev {
@@ -119,6 +120,7 @@ impl BuildBackend for rockspec::build::backend::RustBinary {
                     &file_name,
                     args.tree,
                     &layout,
+                    &final_layout.bin,
                     args.lua,
                     args.deploy,
                     config,

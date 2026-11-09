@@ -14,7 +14,7 @@ use crate::{
         compile::{c_files, c_modules},
     },
     fs, rockspec,
-    tree::{self, InstallTree},
+    tree::{self, InstallSession},
 };
 
 #[cfg(not(feature = "luau-transpile"))]
@@ -72,14 +72,15 @@ impl BuildBackend for rockspec::build::backend::Builtin {
     #[tracing::instrument(name = "builtin::run", skip_all, level = "debug")]
     async fn run<T>(self, args: RunBuildArgs<'_, T>) -> Result<BuildInfo, Self::Err>
     where
-        T: InstallTree + Sync,
+        T: InstallSession + Sync,
     {
         let package = args.package;
         let lua = args.lua;
         let external_dependencies = args.external_dependencies;
         let config = args.config;
         let tree = args.tree;
-        let layout = tree.layout_for(package);
+        let layout = tree.staging_layout_for(package);
+        let final_layout = tree.layout_for(package);
         let build_dir = args.build_dir;
 
         // Detect all Lua modules
@@ -175,6 +176,7 @@ impl BuildBackend for rockspec::build::backend::Builtin {
                     &file_name,
                     tree,
                     &layout,
+                    &final_layout.bin,
                     lua,
                     args.deploy,
                     config,

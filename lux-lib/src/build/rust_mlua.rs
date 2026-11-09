@@ -5,7 +5,7 @@ use crate::fs;
 use crate::lua;
 use crate::rockspec;
 use crate::target::c_dylib_extension;
-use crate::tree::InstallTree;
+use crate::tree::InstallSession;
 use itertools::Itertools;
 use miette::Diagnostic;
 use std::collections::HashMap;
@@ -43,12 +43,12 @@ impl BuildBackend for rockspec::build::backend::RustMlua {
     #[tracing::instrument(name = "rust_mlua::run", skip_all, level = "debug")]
     async fn run<T>(self, args: RunBuildArgs<'_, T>) -> Result<BuildInfo, Self::Err>
     where
-        T: InstallTree,
+        T: InstallSession,
     {
         let package = args.package;
         let config = args.config;
         let tree = args.tree;
-        let layout = tree.layout_for(package);
+        let layout = tree.staging_layout_for(package);
         let build_dir = args.build_dir;
         let lua_version = lua::Version::from(config)?;
         let lua_feature = match lua_version {

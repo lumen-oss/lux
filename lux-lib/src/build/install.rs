@@ -17,7 +17,7 @@ use crate::{
     fs, lua,
     path::{self, Paths},
     rockspec,
-    tree::{InstallTree, RockLayout},
+    tree::{InstallView, StagingLayout},
 };
 
 #[derive(Debug, Error, Diagnostic)]
@@ -84,19 +84,20 @@ pub(crate) fn lua_module(
 pub(crate) async fn binary(
     source: &Path,
     target: &str,
-    tree: &impl InstallTree,
-    layout: &RockLayout,
+    tree: &impl InstallView,
+    layout: &StagingLayout,
+    final_bin_dir: &Path,
     lua: &lua::Installation,
     deploy: &rockspec::deploy::Spec,
     config: &Config,
 ) -> Result<PathBuf, Error> {
     fs::tokio::create_dir_all(&layout.bin).await?;
-    let paths = Paths::new(tree)?;
+    let paths = Paths::new(tree.slot())?;
     let script = if config.wrap_bin_scripts()
         && deploy.wrap_bin_scripts
         && is_compatible_lua_script(source, lua, &paths, config).await
     {
-        wrapped_binary(source, target, &layout.bin, lua, config).await?
+        wrapped_binary(source, target, &layout.bin, final_bin_dir, lua, config).await?
     } else {
         let target = layout.bin.join(target);
         if let Some(parent) = target.parent() {
@@ -112,11 +113,16 @@ pub(crate) async fn binary(
     Ok(script)
 }
 
-#[tracing::instrument("Installing wrapped binary", level = "trace", skip(bin_dir))]
+#[tracing::instrument(
+    "Installing wrapped binary",
+    level = "trace",
+    skip(bin_dir, final_bin_dir)
+)]
 async fn wrapped_binary(
     source: &Path,
     target: &str,
     bin_dir: &Path,
+    final_bin_dir: &Path,
     lua: &lua::Installation,
     config: &Config,
 ) -> Result<PathBuf, Error> {
@@ -125,6 +131,7 @@ async fn wrapped_binary(
     let unwrapped_bin = unwrapped_bin_dir.join(target);
     fs::tokio::copy(source, &unwrapped_bin).await?;
     fs::make_writable(&unwrapped_bin).await?;
+    let final_unwrapped_bin = final_bin_dir.join("unwrapped").join(target);
 
     #[cfg(target_family = "unix")]
     let target = bin_dir.join(target);
@@ -159,7 +166,7 @@ async fn wrapped_binary(
 exec "{0}" "{1}" "$@"
 "#,
         lua_bin,
-        unwrapped_bin.display(),
+        final_unwrapped_bin.display(),
     );
     #[cfg(target_family = "windows")]
     let content = format!(
@@ -171,7 +178,7 @@ setlocal
 exit /b %ERRORLEVEL%
 "#,
         lua_bin,
-        unwrapped_bin.display(),
+        final_unwrapped_bin.display(),
     );
 
     fs::tokio::write(&target, content).await?;
@@ -290,7 +297,8 @@ mod tests {
             .join("resources/test/sample_lua_bin_script_valid");
         let temp_dir = assert_fs::TempDir::new().unwrap().to_path_buf();
         let tree = Tree::new(temp_dir, lua_version.clone(), &config).unwrap();
-        let paths = Paths::new(&tree).unwrap();
+        let regular = tree.regular();
+        let paths = Paths::new(&regular).unwrap();
         assert!(is_compatible_lua_script(&valid_script, &lua, &paths, &config).await);
         let invalid_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources/test/sample_lua_bin_script_invalid");
@@ -309,13 +317,21 @@ mod tests {
             .unwrap();
         let lua_version = config.lua_version().unwrap();
         let lua = lua::Installation::new(lua_version, &config).await.unwrap();
-        let tree = config.user_tree(lua_version.clone()).unwrap();
+        let tree_ctx = config.user_tree(lua_version.clone()).unwrap();
+        let regular = tree_ctx.regular();
         let valid_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources/test/sample_lua_bin_script_valid");
         let script_name = "test_script";
-        let script_path = wrapped_binary(&valid_script, script_name, &tree.bin(), &lua, &config)
-            .await
-            .unwrap();
+        let script_path = wrapped_binary(
+            &valid_script,
+            script_name,
+            &regular.bin(),
+            &regular.bin(),
+            &lua,
+            &config,
+        )
+        .await
+        .unwrap();
 
         #[cfg(unix)]
         fs::set_executable_permissions(&script_path).await.unwrap();
