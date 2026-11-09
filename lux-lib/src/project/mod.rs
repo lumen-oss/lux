@@ -545,14 +545,12 @@ impl Project {
                     }
                     let mut dep_item = table[dep.to_string()].clone();
                     match dep_item {
-                        version @ Item::Value(_) => {
-                            if enabled {
-                                if let Ok(mut dep_entry) = toml_edit::table().into_table() {
-                                    dep_entry.set_implicit(true);
-                                    dep_entry["version"] = version;
-                                    dep_entry[key] = toml_edit::value(true);
-                                    table[dep.to_string()] = toml_edit::Item::Table(dep_entry);
-                                }
+                        version @ Item::Value(_) if enabled => {
+                            if let Ok(mut dep_entry) = toml_edit::table().into_table() {
+                                dep_entry.set_implicit(true);
+                                dep_entry["version"] = version;
+                                dep_entry[key] = toml_edit::value(true);
+                                table[dep.to_string()] = toml_edit::Item::Table(dep_entry);
                             }
                         }
                         Item::Table(_) => {
