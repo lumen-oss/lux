@@ -29,6 +29,7 @@ pub mod access_tokens;
 pub mod build;
 mod builder;
 pub mod external_deps;
+pub mod verify;
 
 pub use builder::Builder;
 
@@ -81,6 +82,7 @@ pub struct Config {
     luarc_file_name: String,
     wrap_bin_scripts: bool,
     package_types: remote::package::kind::FilterSpec,
+    verify: verify::Policy,
     no_tfa: bool,
 
     https_client_cache: OnceLock<Client>,
@@ -409,6 +411,12 @@ impl Config {
     pub fn package_types(&self) -> &remote::package::kind::FilterSpec {
         &self.package_types
     }
+
+    /// Whether and how to verify signatures of downloaded rockspecs and rocks.
+    pub fn verify(&self) -> verify::Policy {
+        self.verify
+    }
+
     /// Whether to disable prompts for two-factor authentication (2FA) codes.
     pub fn no_tfa(&self) -> bool {
         self.no_tfa
@@ -580,5 +588,29 @@ mod tests {
             config.external_deps().lib_subdirs,
             vec![PathBuf::from("lib/x86_64-linux-gnu")]
         );
+    }
+
+    #[test]
+    fn require_verification_disables_binary_package_types() {
+        let config = Builder::default()
+            .verify(Some(verify::Policy::Require))
+            .build()
+            .unwrap();
+        assert!(!config.package_types().binary);
+
+        let config = Builder::default()
+            .verify(Some(verify::Policy::Warn))
+            .build()
+            .unwrap();
+        assert!(config.package_types().binary);
+    }
+
+    #[test]
+    fn verify_is_parsed_from_toml() {
+        let config = toml::from_str::<Builder>("verify = \"warn\"")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(config.verify(), verify::Policy::Warn);
     }
 }
