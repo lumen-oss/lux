@@ -130,6 +130,11 @@ if the issue persists, the server may be temporarily unavailable."#
     #[error("a package with the same rockspec content already exists on the server: '{0}'")]
     #[diagnostic(help("try uploading a rockspec with a different version"))]
     RockExists(Url),
+    #[error("cannot upload a package with a local source: '{}'", .0.display())]
+    #[diagnostic(help(
+        "set `[source].url` for releases and `[source].dev` for dev releases in lux.toml"
+    ))]
+    LocalSource(PathBuf),
     #[error("unable to read rockspec")]
     #[diagnostic(help("check that the rockspec exists and is readable"))]
     RockspecRead(#[from] std::io::Error),
@@ -297,6 +302,7 @@ async fn upload_from_project(args: ProjectUpload<'_>) -> Result<PreparedRockspec
 
     let (rockspec, rockspec_content) =
         helpers::generate_rockspec(project, client, &api_key, config, package_db).await?;
+    ensure_remote_source(&rockspec)?;
 
     #[cfg(feature = "gpgme")]
     let protocol = args.sign_protocol;
@@ -368,6 +374,7 @@ async fn upload_from_rockspec(args: RockspecUpload<'_>) -> Result<PreparedRocksp
         return Err(Error::RockExists(config.server().clone()));
     }
 
+    ensure_remote_source(rockspec)?;
     let rockspec_content = rockspec.to_lua_remote_rockspec_string()?;
     let context = Context {
         config,
@@ -445,6 +452,13 @@ async fn pack_source_rock<R: Rockspec>(
         .pack()
         .await?;
     Ok(PackedSourceRock { _dir: dir, path })
+}
+
+fn ensure_remote_source<R: Rockspec>(rockspec: &R) -> Result<(), Error> {
+    match &rockspec.source().current_platform().source_spec {
+        rockspec::source::Spec::File(path) => Err(Error::LocalSource(path.clone())),
+        _ => Ok(()),
+    }
 }
 
 async fn upload_prepared<R: Rockspec>(
@@ -757,6 +771,7 @@ impl From<reqwest::Error> for Error {
 #[cfg(test)]
 mod test {
     use std::future::Future;
+    use std::io::Write;
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
 
@@ -772,6 +787,8 @@ mod test {
     use httptest::responders::{json_encoded, status_code, Responder};
     use httptest::{Expectation, Server};
     use serial_test::serial;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
 
     #[cfg(feature = "gpgme")]
     #[test]
@@ -876,6 +893,7 @@ type = "builtin"
 
     async fn ready_with_source(
         server: &Server,
+        source_url: impl std::fmt::Display,
     ) -> (
         assert_fs::TempDir,
         assert_fs::TempDir,
@@ -884,9 +902,6 @@ type = "builtin"
         PackageDB,
     ) {
         let (project_dir, config_dir, _project, config, package_db) = ready(server).await;
-        let source_dir = project_dir.path().join("source");
-        std::fs::create_dir_all(source_dir.join("src")).unwrap();
-        std::fs::write(source_dir.join("src/foo.lua"), "return {}").unwrap();
         let project_toml = format!(
             r#"
 package = "foo"
@@ -894,16 +909,34 @@ version = "1.0.0"
 lua = ">=5.1"
 
 [source]
-url = "file://{}"
+url = "{source_url}"
 
 [build]
 type = "builtin"
-"#,
-            source_dir.display()
+"#
         );
         std::fs::write(project_dir.path().join("lux.toml"), project_toml).unwrap();
         let project = Project::from_exact(project_dir.path()).unwrap().unwrap();
         (project_dir, config_dir, project, config, package_db)
+    }
+
+    fn source_archive() -> Vec<u8> {
+        let mut archive = Vec::new();
+        {
+            let mut zip = ZipWriter::new(std::io::Cursor::new(&mut archive));
+            zip.start_file("src/foo.lua", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"return {}").unwrap();
+            zip.finish().unwrap();
+        }
+        archive
+    }
+
+    fn expect_source_archive(server: &Server) {
+        server.expect(
+            Expectation::matching(request::path("/foo.zip"))
+                .respond_with(status_code(200).body(source_archive())),
+        );
     }
 
     fn expect_tool_version(server: &Server, version: &str) {
@@ -994,9 +1027,10 @@ type = "builtin"
             json_encoded(serde_json::json!({ "version": { "id": 123 } })),
         );
         expect_upload_rock(&server, 123, status_code(200));
+        expect_source_archive(&server);
 
         let (_project_dir, _config_dir, project, config, package_db) =
-            ready_with_source(&server).await;
+            ready_with_source(&server, server.url_str("/foo.zip")).await;
         let upload = ProjectUpload::new()
             .project(&project)
             .config(&config)
@@ -1024,8 +1058,10 @@ type = "builtin"
                 .respond_with(status_code(200)),
         );
 
+        expect_source_archive(&server);
+
         let (_project_dir, _config_dir, project, config, package_db) =
-            ready_with_source(&server).await;
+            ready_with_source(&server, server.url_str("/foo.zip")).await;
         let upload = ProjectUpload::new()
             .project(&project)
             .config(&config)
@@ -1041,6 +1077,35 @@ type = "builtin"
 
     #[tokio::test]
     #[serial]
+    async fn test_upload_rejects_local_source() {
+        let server = Server::run();
+        expect_tool_version(&server, TOOL_VERSION);
+        expect_status(&server, 200);
+        expect_rock_missing(&server);
+        server.expect(
+            Expectation::matching(request::path(UPLOAD_PATH))
+                .times(0)
+                .respond_with(status_code(200)),
+        );
+
+        let source_dir = assert_fs::TempDir::new().unwrap();
+        let source_url = format!("file://{}", source_dir.path().display());
+        let (_project_dir, _config_dir, project, config, package_db) =
+            ready_with_source(&server, source_url).await;
+        let upload = ProjectUpload::new()
+            .project(&project)
+            .config(&config)
+            .api_key(ApiKey::from(API_KEY))
+            .package_db(&package_db)
+            .pack_source_rock(true);
+        #[cfg(feature = "gpgme")]
+        let upload = upload.sign_protocol(sign::Protocol::None);
+        let error = upload.upload_to_luarocks().await.unwrap_err();
+        assert!(matches!(error, Error::LocalSource(_)));
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn test_upload_source_rock_dry_run() {
         let server = Server::run();
         expect_tool_version(&server, TOOL_VERSION);
@@ -1048,7 +1113,7 @@ type = "builtin"
         expect_rock_missing(&server);
 
         let (_project_dir, _config_dir, project, config, package_db) =
-            ready_with_source(&server).await;
+            ready_with_source(&server, server.url_str("/foo.zip")).await;
         let upload = ProjectUpload::new()
             .project(&project)
             .config(&config)
