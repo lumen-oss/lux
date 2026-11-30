@@ -8,16 +8,17 @@ with [`good-first-issue`](https://github.com/lumen-oss/lux/issues?q=is%3Aissue%2
 This document assumes that you already know how to use GitHub and Git.
 If that's not the case, we recommend [learning about it first here](https://docs.github.com/en/get-started/quickstart/hello-world).
 
-## Strict No LLM / No AI Policy
+## Invisible LLM Policy
 
-No LLMs for issues.
+We do not discriminate contributions based on if they were aided by AI tools or not.
 
-No LLMs for pull requests.
+Our standard is simple: if we cannot tell (or do not need to care) whether a
+contribution was aided with LLMs, it is acceptable. As long as the contribution
+meets our quality expectations, are correct, maintainable and show effort in
+trying to solve the problem, we don't mind what tools you used.
 
-No LLMs for comments on issues/PRs, including translation.
-English is encouraged, but not required.
-You are welcome to post in your native language and rely
-on others to have their own translation tools of choice to interpret your words.
+We reserve the right to reject any issue, pull request or discussion that shows
+any signs of low effort and noticeable LLM output.
 
 ## Creating pull requests
 

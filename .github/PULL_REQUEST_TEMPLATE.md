@@ -6,7 +6,7 @@
 <!-- Please check what applies. -->
 
 - [ ] Fits [CONTRIBUTING.md].
-- [ ] Fits [No LLM / No AI Policy].
+- [ ] Fits [LLM Usage Policy].
 
 [CONTRIBUTING.md]: https://github.com/lumen-oss/lux/blob/main/CONTRIBUTING.md
-[No LLM / No AI Policy]: https://github.com/lumen-oss/lux/blob/main/CONTRIBUTING.md#strict-no-llm--no-ai-policy
+[LLM Usage Policy]: https://github.com/lumen-oss/lux/blob/main/CONTRIBUTING.md#invisible-llm-policy
