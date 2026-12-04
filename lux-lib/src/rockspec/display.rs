@@ -201,7 +201,9 @@ impl Display for LuaValue {
 
 impl Display for LuaKV {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self
+        if is_index_key(&self.key) {
+            write!(f, "{} = {}", self.key, self.value)
+        } else if !self
             .key
             .chars()
             .all(|c| c == '_' || c.is_ascii_alphanumeric())
@@ -211,6 +213,12 @@ impl Display for LuaKV {
             write!(f, "{} = {}", self.key, self.value)
         }
     }
+}
+
+fn is_index_key(key: &str) -> bool {
+    key.strip_prefix('[')
+        .and_then(|key| key.strip_suffix(']'))
+        .is_some_and(|key| !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Trait for serializing a Lua structure from a rockspec into a `key = value` pair.

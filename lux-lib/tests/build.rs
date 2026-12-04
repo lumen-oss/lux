@@ -541,8 +541,12 @@ async fn builtin_build_install_include() {
     }
 
     let install_spec = &rockspec.build().current_platform().install;
-    for target in install_spec.lib.keys() {
-        let full_path = &luyoga_path.as_ref().unwrap().join("lib").join(target);
-        tokio::fs::try_exists(full_path).await.unwrap();
+    for source in install_spec.lib.values() {
+        let full_path = &luyoga_path
+            .as_ref()
+            .unwrap()
+            .join("lib")
+            .join(source.file_name().unwrap_or_default());
+        assert!(tokio::fs::try_exists(full_path).await.unwrap());
     }
 }

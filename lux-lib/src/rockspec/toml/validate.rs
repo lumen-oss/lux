@@ -52,6 +52,18 @@ impl Partial {
             )));
         }
 
+        if let Some(invalid_key) = project_toml.build.install.as_ref().and_then(|install| {
+            install.lib.keys().find_map(|target| {
+                if let rockspec::build::LibTarget::Module(module) = target {
+                    (!is_lib_module_name(module.as_str())).then_some(module)
+                } else {
+                    None
+                }
+            })
+        }) {
+            return Err(Error::InvalidInstallLibKey(invalid_key.to_string()));
+        }
+
         let validated = Local {
             internal: project_toml.clone(),
 
@@ -179,4 +191,11 @@ impl Partial {
 
         Ok(validated)
     }
+}
+
+fn is_lib_module_name(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains('/')
+        && !key.contains('\\')
+        && key.split('.').all(|component| !component.is_empty())
 }
