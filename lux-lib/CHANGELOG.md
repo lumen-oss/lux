@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.0](https://github.com/lumen-oss/lux/compare/lux-lib-v0.76.0...lux-lib-v0.77.0) `lux-lib` - 2026-12-05
+
+### Fixed
+- *(rockspec)* [**breaking**] install `lib` modules in their module directory ([#2275](https://github.com/lumen-oss/lux/pull/2275))
+
 ## [0.76.0](https://github.com/lumen-oss/lux/compare/lux-lib-v0.75.1...lux-lib-v0.76.0) `lux-lib` - 2026-11-24
 
 ### Added
