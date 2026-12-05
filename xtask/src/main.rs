@@ -452,6 +452,11 @@ fn dist_native(
         .formats(vec![PackageFormat::All])
         .log_level(cargo_packager::config::LogLevel::Trace);
     // NOTE: The AppImage/linuxdeploy-<target>.AppImage will fail on NixOS.
+    #[cfg(target_os = "linux")]
+    {
+        println!("preparing AppImage helpers...");
+        prepare_appimage_apprun(config_builder.config().target_arch()?)?;
+    }
     println!("building binary package...");
     if release {
         cargo_packager::package_and_sign(config_builder.config(), signing_config)
@@ -461,6 +466,43 @@ fn dist_native(
         cargo_packager::package(config_builder.config())
             .inspect_err(|err| eprintln!("failed to package lux:\n{err:?}"))?;
     }
+    Ok(())
+}
+
+// NOTE: cargo-packager sets AppRun permissions to 0o764.
+// TODO: remove once https://github.com/crabnebula-dev/cargo-packager/issues/492 is fixed.
+#[cfg(target_os = "linux")]
+fn prepare_appimage_apprun(target_arch: &str) -> Result<(), DynError> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let arch = match target_arch {
+        "x86" => "i686",
+        "arm" => "armhf",
+        other => other,
+    };
+    let cache_dir = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .ok_or("could not determine the cache directory")?;
+    let tools_dir = cache_dir.join(".cargo-packager").join("AppImage");
+    fs::create_dir_all(&tools_dir)?;
+    let app_run = tools_dir.join(format!("AppRun-{arch}"));
+    if !app_run.exists() {
+        let url = format!(
+            "https://github.com/tauri-apps/binary-releases/releases/download/\
+             apprun-old/AppRun-{arch}"
+        );
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()?;
+        let bytes = client.get(&url).send()?.error_for_status()?.bytes()?;
+        let tmp = tools_dir.join(format!("AppRun-{arch}.tmp"));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &app_run)?;
+    }
+    fs::set_permissions(&app_run, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 
