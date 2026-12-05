@@ -184,6 +184,9 @@ pub enum Error {
     PlatformValidation(#[from] rockspec::platform::Error),
     #[error("{}copy_directories cannot contain a rockspec name", ._0.as_ref().map(|p| format!("{p}: ")).unwrap_or_default())]
     CopyDirectoriesContainRockspecName(Option<String>),
+    #[error("invalid `build.install.lib` key '{0}'")]
+    #[diagnostic(help(r#"use a Lua module name (e.g. "foo.bar")"#))]
+    InvalidInstallLibKey(String),
     #[error("could not decode the source spec")]
     #[diagnostic(forward(0))]
     RockSource(#[from] rockspec::source::Error),
@@ -291,6 +294,7 @@ mod tests {
     };
 
     use super::Partial;
+    use proptest::prelude::*;
 
     #[test]
     fn project_toml_parsing() {
@@ -777,6 +781,51 @@ mod tests {
             .unwrap()
             .into_local()
             .unwrap_err();
+    }
+
+    fn validate_lib_key(key: &str) -> Result<(), super::Error> {
+        let project_toml = format!(
+            "package = \"my-package\"\nversion = \"1.0.0\"\nlua = \"5.1\"\n\n\
+             [build.install.lib]\n'{key}' = \"lib/foo/bar.so\"\n"
+        );
+        Partial::new(TOML_FILE_NAME, &project_toml, PathBuf::default())
+            .unwrap()
+            .into_local()
+            .map(|_| ())
+    }
+
+    proptest! {
+        #[test]
+        fn install_lib_keys_with_separators_are_rejected(
+            left in "[a-zA-Z0-9_]{0,6}",
+            separator in prop::sample::select(vec!['/', '\\']),
+            right in "[a-zA-Z0-9_./]{0,6}",
+        ) {
+            let key = format!("{left}{separator}{right}");
+            prop_assert!(matches!(
+                validate_lib_key(&key),
+                Err(super::Error::InvalidInstallLibKey(_))
+            ));
+        }
+
+        #[test]
+        fn install_lib_keys_with_empty_components_are_rejected(
+            left in "[a-zA-Z0-9_]{0,6}",
+            right in "[a-zA-Z0-9_]{0,6}",
+        ) {
+            let key = format!("{left}..{right}");
+            prop_assert!(matches!(
+                validate_lib_key(&key),
+                Err(super::Error::InvalidInstallLibKey(_))
+            ));
+        }
+
+        #[test]
+        fn dotted_install_lib_keys_are_accepted(
+            key in "[a-zA-Z0-9_]{1,6}([.][a-zA-Z0-9_]{1,6})*",
+        ) {
+            prop_assert!(validate_lib_key(&key).is_ok());
+        }
     }
 
     #[test]

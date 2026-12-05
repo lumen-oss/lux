@@ -1060,7 +1060,10 @@ mod tests {
         build = {\n
             type = 'make',\n
             install = {\n
-                lib = {['foo.so'] = 'lib/bar.so'},\n
+                lib = {\n
+                    ['foo.so'] = 'lib/bar.so',\n
+                    ['alpha/beta/gamma/x.y.z'] = 'lib/foo/bar.so',\n
+                },\n
             },\n
             copy_directories = {\n
                 'plugin',\n
@@ -1081,15 +1084,18 @@ mod tests {
             rockspec.local.build.default.backend,
             Some(build::backend::Spec::Make(build::backend::Make::default()))
         );
-        let foo_bar_path = rockspec
-            .local
-            .build
-            .default
-            .install
-            .lib
-            .get("foo.so")
+        let install_lib_spec = &rockspec.local.build.default.install.lib;
+        let foo_bar_path = install_lib_spec
+            .get(&build::LibTarget::Module("foo.so".parse().unwrap()))
             .unwrap();
         assert_eq!(*foo_bar_path, PathBuf::from("lib/bar.so"));
+        let nested = build::LibTarget::Module("alpha/beta/gamma/x.y.z".parse().unwrap());
+        assert!(install_lib_spec.contains_key(&nested));
+        let source = PathBuf::from("lib/foo/bar.so");
+        assert_eq!(
+            nested.install_path(&source),
+            PathBuf::from("alpha/beta/gamma/x/y/bar.so")
+        );
         let copy_directories = rockspec.local.build.default.copy_directories;
         assert_eq!(
             copy_directories,

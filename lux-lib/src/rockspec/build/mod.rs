@@ -4,13 +4,17 @@ pub(crate) mod internal;
 use crate::package;
 use path_slash::PathBufExt;
 
-use itertools::Itertools;
+use itertools::{Either, Itertools};
 
 use miette::Diagnostic;
 use serde::{de, de::IntoDeserializer, Deserialize, Deserializer};
 use std::{
-    collections::HashMap, convert::Infallible, env::consts::DLL_EXTENSION, env::consts::DLL_PREFIX,
-    fmt::Display, path::PathBuf, str::FromStr,
+    collections::HashMap,
+    convert::Infallible,
+    env::consts::{DLL_EXTENSION, DLL_PREFIX},
+    fmt::Display,
+    path::{Path, PathBuf},
+    str::FromStr,
 };
 use thiserror::Error;
 
@@ -273,6 +277,55 @@ impl LibPathBufTable {
     }
 }
 
+/// The target of a file in an `install.lib` table.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LibTarget {
+    /// A Lua module name. Dots separate directories.
+    Module(backend::Module),
+    /// A file copied to the library directory under its own name.
+    File(String),
+}
+
+impl LibTarget {
+    /// Returns the path relative to the lib directory where `source` is installed.
+    pub(crate) fn install_path(&self, source: &Path) -> PathBuf {
+        let source_file_name = source.file_name().unwrap_or_default();
+        match self {
+            Self::Module(module) => module.to_dir_path().join(source_file_name),
+            Self::File(file_name) => PathBuf::from(file_name.as_str()),
+        }
+    }
+}
+
+impl AsLuaValue for HashMap<LibTarget, PathBuf> {
+    fn display_lua_value(&self) -> display::LuaValue {
+        let (mut modules, mut files): (Vec<_>, Vec<_>) =
+            self.iter().partition_map(|(target, source)| match target {
+                LibTarget::Module(module) => Either::Left((module, source)),
+                LibTarget::File(_) => Either::Right(source),
+            });
+        modules.sort_by_key(|(module, _)| module.as_str());
+        files.sort();
+        let mut entries = modules
+            .into_iter()
+            .map(|(module, source)| display::LuaKV {
+                key: module.to_string(),
+                value: display::LuaValue::String(source.to_slash_lossy().into_owned()),
+            })
+            .collect_vec();
+        entries.extend(
+            files
+                .into_iter()
+                .enumerate()
+                .map(|(index, source)| display::LuaKV {
+                    key: format!("[{}]", index + 1),
+                    value: display::LuaValue::String(source.to_slash_lossy().into_owned()),
+                }),
+        );
+        display::LuaValue::Table(entries)
+    }
+}
+
 /// For packages which don't provide means to install modules
 /// and expect the user to copy the .lua or library files by hand to the proper locations.
 /// This struct contains categories of files. Each category is itself a table,
@@ -292,13 +345,19 @@ pub struct Install {
         schemars(with = "std::collections::BTreeMap<String, String>")
     )]
     pub lua: HashMap<backend::Module, PathBuf>,
-    /// Dynamic libraries implemented compiled Lua modules.
-    #[serde(default, deserialize_with = "deserialize_file_name_path_map")]
+    /// Native libraries, keyed by Lua module name.
+    ///
+    /// The library keeps its source file name and is installed in the module's directory:
+    /// `"foo.bar" = "lib/bar.so"` installs `<rock>/lib/foo/bar.so`.
+    /// Array entries are copied to the lib directory under their source file name.
+    ///
+    /// Keys must be dot-separated module names.
+    #[serde(default, deserialize_with = "deserialize_lib_path_map")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "std::collections::BTreeMap<String, String>")
     )]
-    pub lib: HashMap<String, PathBuf>,
+    pub lib: HashMap<LibTarget, PathBuf>,
     /// Configuration files.
     #[serde(default)]
     pub conf: HashMap<String, PathBuf>,
@@ -331,6 +390,34 @@ where
 {
     let binaries = LibPathBufTable::deserialize(deserializer)?;
     binaries.coerce().map_err(de::Error::custom)
+}
+
+fn deserialize_lib_path_map<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<LibTarget, PathBuf>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let targets = LibPathBufTable::deserialize(deserializer)?;
+    targets
+        .0
+        .into_iter()
+        .map(|(key, value)| {
+            let target = match key {
+                serde_util::LuaTableKey::IntKey(_) => LibTarget::File(
+                    value
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                serde_util::LuaTableKey::StringKey(key) => {
+                    LibTarget::Module(key.parse().map_err(de::Error::custom)?)
+                }
+            };
+            Ok((target, value))
+        })
+        .collect()
 }
 
 fn deserialize_copy_directories<'de, D>(deserializer: D) -> Result<Option<Vec<PathBuf>>, D::Error>
@@ -452,6 +539,8 @@ impl display::AsLuaValue for Install {
 mod tests {
 
     use super::*;
+    use proptest::prelude::*;
+    use std::path::Component;
 
     fn eval_lua_global<T: serde::de::DeserializeOwned>(code: &str, key: &'static str) -> T {
         use ottavino::{Closure, Executor, Fuel, Lua};
@@ -483,6 +572,68 @@ mod tests {
         assert_eq!(build_type, internal::Type::RustMlua);
     }
 
+    proptest! {
+        #[test]
+        fn module_lib_target_installs_under_its_module(
+            module in "[a-zA-Z0-9_]{1,6}([.][a-zA-Z0-9_]{1,6})*",
+            file_name in "[a-zA-Z0-9_]{1,6}[.]so",
+        ) {
+            let target = LibTarget::Module(module.parse().unwrap());
+            let path = target.install_path(Path::new(&file_name));
+            prop_assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(file_name.as_str())
+            );
+            prop_assert!(path.is_relative());
+            let escapes = path
+                .components()
+                .any(|component| matches!(component, Component::RootDir | Component::ParentDir));
+            prop_assert!(!escapes);
+        }
+
+        #[test]
+        fn lib_files_are_numbered_in_source_order(
+            sources in prop::collection::vec("[a-z]{1,6}[.]so", 1..4),
+        ) {
+            let mut sources = sources;
+            sources.sort();
+            sources.dedup();
+            prop_assume!(sources.len() > 1);
+            let spec = Install {
+                lib: sources
+                    .iter()
+                    .map(|source| (LibTarget::File(source.clone()), PathBuf::from(source)))
+                    .collect(),
+                ..Default::default()
+            };
+            let entries = match spec.lib.display_lua_value() {
+                display::LuaValue::Table(entries) => entries,
+                _ => return Err(TestCaseError::fail("expected a table")),
+            };
+            prop_assert_eq!(entries.len(), sources.len());
+            let mut keyed = entries
+                .iter()
+                .map(|kv| {
+                    let index = kv
+                        .key
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse::<usize>()
+                        .map_err(|_| TestCaseError::fail("expected an index key"))?;
+                    let display::LuaValue::String(source) = &kv.value else {
+                        return Err(TestCaseError::fail("expected a string value"));
+                    };
+                    Ok((index, source.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            keyed.sort_by_key(|(index, _)| *index);
+            let indices: Vec<_> = keyed.iter().map(|(index, _)| *index).collect();
+            prop_assert_eq!(indices, (1..=sources.len()).collect::<Vec<_>>());
+            let rendered: Vec<_> = keyed.into_iter().map(|(_, source)| source).collect();
+            prop_assert_eq!(rendered, sources);
+        }
+    }
+
     #[test]
     pub fn install_spec_roundtrip() {
         let spec = Install {
@@ -490,7 +641,13 @@ mod tests {
                 "mymod".parse::<backend::Module>().unwrap(),
                 "src/mymod.lua".into(),
             )]),
-            lib: HashMap::from([("mylib".into(), "lib/mylib.so".into())]),
+            lib: HashMap::from([
+                (
+                    LibTarget::Module("mylib".parse().unwrap()),
+                    "lib/mylib.so".into(),
+                ),
+                (LibTarget::File("other.so".into()), "lib/other.so".into()),
+            ]),
             conf: HashMap::from([("myconf".into(), "conf/myconf.cfg".into())]),
             bin: HashMap::from([("mybinary".into(), "bin/mybinary".into())]),
         };

@@ -2315,13 +2315,24 @@ impl TypedUserData for InstallSpecLua {
         });
 
         methods.document("Dynamic libraries implemented compiled Lua modules");
-        methods.add_method("lib", |_, this, ()| {
-            Ok(this
-                .0
-                .lib
-                .iter()
-                .map(|(k, v)| (k.clone(), v.to_slash_lossy().into_owned()))
-                .collect::<HashMap<String, String>>())
+        methods.add_method("lib", |lua, this, ()| {
+            let table = lua.create_table()?;
+            let mut entries: Vec<_> = this.0.lib.iter().collect();
+            entries.sort_by_key(|(_, source)| *source);
+            let mut index = 0;
+            for (target, source) in entries {
+                let source = source.to_slash_lossy().into_owned();
+                match target {
+                    rockspec::build::LibTarget::Module(module) => {
+                        table.set(module.as_str(), source)?;
+                    }
+                    rockspec::build::LibTarget::File(_) => {
+                        index += 1;
+                        table.set(index, source)?;
+                    }
+                }
+            }
+            Ok(table)
         });
 
         methods.document("Configuration files");
@@ -4471,6 +4482,36 @@ type = "builtin"
             assert(type(install:lib()) == "table", "lib should be a table")
             assert(type(install:conf()) == "table", "conf should be a table")
             assert(type(install:bin()) == "table", "bin should be a table")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
+    #[test]
+    fn lua_api_test_install_lib_entries() {
+        let project = r#"
+package = "test-package"
+version = "0.1.0"
+lua = "5.1"
+
+[source]
+url = "https://example.com/test/test"
+
+[build]
+type = "builtin"
+
+[build.install]
+lib = ["lib/foo.so", "lib/bar.so"]
+"#;
+        let (_project, lua) = create_project(project);
+        lua.load(
+            r#"
+            local project = lux.project.new(project_location)
+            local install = project:local_rockspec():build():install()
+            local lib = install:lib()
+            assert(lib[1] == "lib/bar.so", "file entries should be sorted by source path")
+            assert(lib[2] == "lib/foo.so", "file entries should be sorted by source path")
         "#,
         )
         .exec()

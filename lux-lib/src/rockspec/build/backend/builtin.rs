@@ -7,7 +7,13 @@ use itertools::Itertools;
 use miette::Diagnostic;
 use path_slash::PathBufExt;
 use serde::{de, Deserialize, Deserializer};
-use std::{collections::HashMap, convert::Infallible, fmt::Display, path::PathBuf, str::FromStr};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    fmt::Display,
+    path::{Component, PathBuf},
+    str::FromStr,
+};
 use thiserror::Error;
 
 #[derive(Debug, PartialEq, Deserialize, Default, Clone)]
@@ -42,6 +48,21 @@ impl Module {
 
     fn to_path_buf(&self) -> PathBuf {
         PathBuf::from(self.0.replace('.', std::path::MAIN_SEPARATOR_STR))
+    }
+
+    pub(crate) fn to_dir_path(&self) -> PathBuf {
+        if let Some((dir, _)) = self.0.rsplit_once('.') {
+            Module(dir.to_string())
+                .to_path_buf()
+                .components()
+                .filter_map(|component| match component {
+                    Component::Normal(component) => Some(component),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            PathBuf::new()
+        }
     }
 
     pub(crate) fn to_file_path(&self, extension: &str) -> PathBuf {

@@ -250,7 +250,7 @@ async fn install<R: Rockspec + HasIntegrity, T: InstallTree>(
         let _enter = span.enter();
         for (target, source) in &install_spec.lib {
             let absolute_source = build_dir.join(source);
-            let resolved_target = layout.lib.join(target);
+            let resolved_target = layout.lib.join(target.install_path(source));
             // NOTE: Some rockspecs have redundant module definitions,
             // assuming that the linker outputs them to the build dir root.
             // See https://github.com/lumen-oss/lux/issues/2101
