@@ -80,12 +80,16 @@ pub fn current_workspace_or_user_tree(config: &Config) -> Result<Tree> {
     })
 }
 
-pub async fn sync_dependencies_if_locked(workspace: &Workspace, config: &Config) -> Result<()> {
+pub async fn sync_dependencies_if_locked(
+    workspace: &Workspace,
+    config: &Config,
+    targets: TargetSet,
+) -> Result<()> {
     // NOTE: We only update the lockfile if one exists.
     // Otherwise, the next `lx build` will remove the packages.
     Sync::new(workspace, config)
         .mode(SyncMode::Frozen)
-        .targets(TargetSet::all(workspace, true))
+        .targets(targets)
         .sync()
         .await
         .wrap_err("syncing dependencies with the workspace lockfile failed.")?;
@@ -102,4 +106,34 @@ pub fn exists_matching_workspace_member(package_req: &package::Req) -> Result<bo
                 .is_ok_and(|version| package_req.version_req().matches(&version))
         })
     }))
+}
+
+#[cfg(all(test, feature = "impure_tests"))]
+mod tests {
+    use assert_fs::{prelude::PathCopy, TempDir};
+    use flaky_test::flaky_test;
+    use lux_lib::{config, operations::Test, workspace::Workspace};
+    use serial_test::serial;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[serial]
+    #[flaky_test(tokio, times = 5)]
+    async fn sync_dependencies_if_locked_keeps_test_dependencies_for_test_runner() {
+        let sample_project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../lux-lib/resources/test/sample-projects/busted-nlua/");
+        let project_root = TempDir::new().unwrap();
+        project_root.copy_from(&sample_project, &["**"]).unwrap();
+        let workspace = Workspace::from_exact(project_root.path()).unwrap().unwrap();
+        let config = config::Builder::new()
+            .unwrap()
+            .user_tree(Some(workspace.root().join(".lux")))
+            .build()
+            .unwrap();
+        sync_dependencies_if_locked(&workspace, &config, TargetSet::all(&workspace, false))
+            .await
+            .unwrap();
+        Test::new(workspace, &config).run().await.unwrap();
+    }
 }

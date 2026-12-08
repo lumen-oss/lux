@@ -2,6 +2,7 @@ use itertools::{Either, Itertools};
 use lux_lib::package;
 use lux_lib::{
     config::Config,
+    drivers::sync::TargetSet,
     package::db::PackageDB,
     rockspec::{dependency, lua_dependency},
     workspace::Workspace,
@@ -105,7 +106,7 @@ pub async fn add(data: Add, config: Config) -> Result<()> {
             .await?;
     }
 
-    sync_dependencies_if_locked(&workspace, &config).await?;
+    sync_dependencies_if_locked(&workspace, &config, TargetSet::all(&workspace, true)).await?;
 
     Ok(())
 }
