@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.55.5](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.4...lux-lsp-v0.55.5) `lux-lsp` - 2026-12-08
+
+### Other
+- update Cargo.lock dependencies
+
+## [0.77.1](https://github.com/lumen-oss/lux/compare/lux-lib-v0.77.0...lux-lib-v0.77.1) `lux-lib` - 2026-12-08
+
+### Other
+- update luau ([#2277](https://github.com/lumen-oss/lux/pull/2277))
+
+## [0.55.5](https://github.com/lumen-oss/lux/compare/v0.55.4...v0.55.5) `lux-cli` - 2026-12-08
+
+### Fixed
+- *(sync)* ensure test dependencies install with the correct lua version ([#2282](https://github.com/lumen-oss/lux/pull/2282))
+
 ## [0.55.4](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.3...lux-lsp-v0.55.4) `lux-lsp` - 2026-12-05
 
 ### Other
