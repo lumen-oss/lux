@@ -20,6 +20,7 @@ where
     pub fn cleanup(self) -> Result<(), Error> {
         let args = self._build();
         let tree = args.tree;
+        let _lock = tree.lock()?;
         let regular = tree.regular();
         let build = tree.build()?;
         let test = tree.test()?;

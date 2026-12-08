@@ -12,26 +12,28 @@ pub async fn purge(config: Config) -> Result<()> {
 
     let len = regular.list().ok().map(|rocks| rocks.len());
 
-    if !config.no_prompt()
-        && Confirm::new(&format!(
+    let confirmed = config.no_prompt()
+        || Confirm::new(&format!(
             "Are you sure you want to purge {} rocks?",
             len.map(|len| format!("all {len}"))
                 .unwrap_or_else(|| "all".into())
         ))
         .with_default(false)
         .prompt()
-        .into_diagnostic()?
-    {
-        let root_dir = regular.root();
-
-        tokio::fs::remove_dir_all(regular.root())
-            .instrument(tracing::info_span!(
-                "Purging",
-                tree = root_dir.to_slash_lossy().to_string()
-            ))
-            .await
-            .into_diagnostic()?;
+        .into_diagnostic()?;
+    if !confirmed {
+        return Ok(());
     }
+
+    let _lock = tree.lock().into_diagnostic()?;
+    let root_dir = tree.root();
+    tokio::fs::remove_dir_all(&root_dir)
+        .instrument(tracing::info_span!(
+            "Purging",
+            tree = root_dir.to_slash_lossy().to_string()
+        ))
+        .await
+        .into_diagnostic()?;
 
     Ok(())
 }

@@ -26,9 +26,11 @@ use thiserror::Error;
 use walkdir::WalkDir;
 mod dist;
 mod layout;
+mod lock;
 
 pub use dist::*;
 pub use layout::*;
+pub use lock::*;
 
 const LOCKFILE_NAME: &str = "lux.lock";
 
@@ -223,6 +225,9 @@ pub enum Error {
     #[error("cannot commit a transaction with unfinalized packages: {packages}")]
     #[diagnostic(help("finalize every installed package before committing"))]
     UnfinalizedPackages { packages: String },
+    #[error("failed to lock tree at '{}'", path.display())]
+    #[diagnostic(help("ensure another lux process is not using this tree"))]
+    Lock { path: PathBuf, source: io::Error },
     #[error("{0}")]
     Other(String),
 }
@@ -313,6 +318,10 @@ impl Tree {
 
     pub fn root(&self) -> PathBuf {
         self.root.clone()
+    }
+
+    pub fn lock(&self) -> Result<TreeLock, Error> {
+        TreeLock::acquire(&self.root)
     }
 
     pub fn version(&self) -> &lua::Version {

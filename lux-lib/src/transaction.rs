@@ -6,13 +6,14 @@ use crate::{
     store::StagingEntry,
     tree::{
         EntryType, Error, FinalLayout, InstallSession, InstallView, Slot, StagingLayout,
-        StagingTree, Tree, UninstallTarget,
+        StagingTree, Tree, TreeLock, UninstallTarget,
     },
 };
 
 #[derive(Debug)]
 pub struct Transaction<'a> {
     tree: &'a Tree,
+    _lock: TreeLock,
     staging: StagingTree,
     pending: Mutex<HashMap<LockedPackageId, StagingEntry>>,
 }
@@ -21,6 +22,7 @@ impl<'a> Transaction<'a> {
     pub fn new(tree: &'a Tree, target: &Slot) -> Result<Self, Error> {
         Ok(Self {
             tree,
+            _lock: tree.lock()?,
             staging: StagingTree::new(target)?,
             pending: Mutex::new(HashMap::new()),
         })
