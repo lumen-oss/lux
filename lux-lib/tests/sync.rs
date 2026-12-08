@@ -178,6 +178,65 @@ async fn sync_dependencies_adds_luarocks_build_backend() {
     );
 }
 
+#[flaky_test(tokio, times = 5)]
+async fn sync_ignore_reuses_project_build_after_source_change() {
+    use lux_lib::build::BuildBehaviour;
+    use lux_lib::hash::HasIntegrity;
+
+    let sample_project_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/test/sample-projects/init/");
+    let temp_dir = TempDir::new().unwrap();
+    temp_dir.copy_from(sample_project_dir, &["**"]).unwrap();
+    let workspace = Workspace::from_exact(temp_dir.path()).unwrap().unwrap();
+    let config = config::Builder::new().unwrap().build().unwrap();
+
+    Sync::new(&workspace, &config)
+        .mode(SyncMode::Open)
+        .targets(TargetSet::all(&workspace, false))
+        .behaviour(BuildBehaviour::Ignore)
+        .sync()
+        .await
+        .unwrap();
+
+    let project = workspace.single_member().unwrap();
+    let name = project.toml().package().clone();
+    tokio::fs::write(project.root().join("src/main.lua"), "print('changed')\n")
+        .await
+        .unwrap();
+
+    Sync::new(&workspace, &config)
+        .mode(SyncMode::Open)
+        .targets(TargetSet::all(&workspace, false))
+        .behaviour(BuildBehaviour::Ignore)
+        .sync()
+        .await
+        .unwrap();
+
+    let tree = workspace.tree(&config).unwrap();
+    let existing = tree
+        .regular()
+        .lockfile()
+        .unwrap()
+        .entrypoint(&name)
+        .cloned()
+        .unwrap();
+    let source_hash = project.root().hash().await.unwrap();
+    assert_eq!(
+        existing.hashes().source, source_hash,
+        "a rebuilt project must refresh its lockfile hash, otherwise every later sync misses the cache"
+    );
+    assert!(tree.regular().is_installed(&existing));
+
+    // The refreshed hash must let this unchanged sync reuse the build.
+    Sync::new(&workspace, &config)
+        .mode(SyncMode::Open)
+        .targets(TargetSet::all(&workspace, false))
+        .behaviour(BuildBehaviour::Ignore)
+        .sync()
+        .await
+        .unwrap();
+}
+
 /// Non-regression: https://github.com/lumen-oss/lux/issues/1925
 #[cfg(target_os = "linux")]
 #[flaky_test(tokio, times = 5)]

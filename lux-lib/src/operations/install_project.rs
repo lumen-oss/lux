@@ -139,6 +139,7 @@ impl<
         let build_transaction = destination.build_transaction()?;
         let build_dependencies = InstallBuildDependencies::new(config, &build_transaction)
             .package(install_spec.clone())
+            .installed_from(destination)
             .package_db(package_db.clone())
             .install()
             .await?;

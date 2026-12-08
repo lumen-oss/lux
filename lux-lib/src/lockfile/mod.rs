@@ -1190,12 +1190,9 @@ impl Lockfile<ReadWrite> {
     }
 
     pub(crate) fn add(&mut self, rock: &LockedPackage) {
-        // Since rocks entries are mutable, we only add the dependency if it
-        // has not already been added.
-        self.lock
-            .rocks
-            .entry(rock.id())
-            .or_insert_with(|| rock.clone());
+        // Rebuilt packages keep the same id but may have a new source hash, so
+        // always refresh the entry.
+        self.lock.rocks.insert(rock.id(), rock.clone());
     }
 
     /// Add a dependency for a package.

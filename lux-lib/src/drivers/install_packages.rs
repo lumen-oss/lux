@@ -17,7 +17,7 @@ use crate::{
     lua,
     luarocks::installation,
     package::db::PackageDB,
-    tree::{self, InstallSession},
+    tree::{self, InstallSession, InstallView},
     workspace::TreeError,
 };
 
@@ -172,6 +172,8 @@ where
     packages: Vec<install::Spec>,
     #[builder(field)]
     build_packages: Vec<install::Spec>,
+    #[builder(field)]
+    installed_from: Option<&'a dyn InstallView>,
     package_db: PackageDB,
 }
 
@@ -192,6 +194,11 @@ where
 
     pub fn build_packages(mut self, packages: Vec<install::Spec>) -> Self {
         self.build_packages = packages;
+        self
+    }
+
+    pub fn installed_from(mut self, installed: &'a dyn InstallView) -> Self {
+        self.installed_from = Some(installed);
         self
     }
 }
@@ -453,6 +460,11 @@ where
         LockedPackageLockType::Build,
         lockfile.rocks().values().cloned().collect_vec(),
     );
+    let installed_regular = match install.installed_from {
+        Some(target) => target.lockfile()?.rocks().values().cloned().collect_vec(),
+        None => Vec::new(),
+    };
+    installed.insert(LockedPackageLockType::Regular, installed_regular);
 
     let resolved = ResolvePackageDependencies::new(package_db, config)
         .installed(installed)
