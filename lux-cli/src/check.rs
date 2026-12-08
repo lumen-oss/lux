@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use emmylua_check::OutputDestination;
 use itertools::Itertools;
-use lux_lib::{config::Config, lua, workspace::Workspace};
+use lux_lib::{config::Config, drivers::sync::TargetSet, lua, workspace::Workspace};
 
 use miette::{miette, Result};
 
@@ -58,7 +58,8 @@ pub async fn check(args: Check, config: Config) -> Result<()> {
 
     let (workspace_dirs, rc_files) = match target {
         PathTarget::Workspace(workspace) => {
-            sync_dependencies_if_locked(&workspace, &config).await?;
+            sync_dependencies_if_locked(&workspace, &config, TargetSet::all(&workspace, false))
+                .await?;
 
             let dirs = workspace
                 .members()
