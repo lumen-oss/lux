@@ -5,15 +5,14 @@ use crate::{
     lockfile::{self, LockedPackage, LockedPackageId, LockedPackageSpec, Lockfile, ReadOnly},
     lua, path,
     rockspec::RockBinaries,
-    store::{Entry, Store},
+    store::Store,
     transaction::Transaction,
     variables::{GetVariableError, HasVariables},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     io,
-    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -69,7 +68,7 @@ pub trait InstallView: Send + Sync {
         self.slot().unwrapped_bin()
     }
     /// The final install layout for a package.
-    fn layout_for(&self, package: &LockedPackageSpec) -> FinalLayout {
+    fn layout_for(&self, package: &LockedPackageSpec) -> RockLayout {
         self.slot().layout_for(package)
     }
     /// Create a [`Lockfile`] for this tree.
@@ -101,8 +100,8 @@ pub trait InstallSession: InstallView {
     /// The layout to write the package into while it is being installed.
     ///
     /// Defaults to the final layout for targets that install directly.
-    fn staging_layout_for(&self, package: &LockedPackageSpec) -> StagingLayout {
-        StagingLayout::new(self.layout_for(package).root)
+    fn staging_layout_for(&self, package: &LockedPackageSpec) -> RockLayout {
+        self.layout_for(package)
     }
     /// Reuse an already-complete store entry for `package`, if one exists.
     fn reuse_complete(
@@ -129,20 +128,9 @@ pub trait InstallSession: InstallView {
     }
 }
 
-/// Marker trait for [`InstallSession`]s whose packages can be uninstalled.
-pub trait UninstallTarget: InstallSession {}
-
-/// Marks a layout that is still being written to in a staging entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Staged;
-
-/// Marks a layout that has been published to its final location.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Final;
-
 /// The standard install layout for a rock.
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub struct Layout<State> {
+pub struct RockLayout {
     /// The local installation directory.
     /// Can be substituted in a rockspec's `build.build_variables` and `build.install_variables`
     /// using `$(PREFIX)`.
@@ -169,17 +157,9 @@ pub struct Layout<State> {
     /// Can be substituted in a rockspec's `build.build_variables` and `build.install_variables`
     /// using `$(DOCDIR)`.
     pub doc: PathBuf,
-    _state: PhantomData<State>,
 }
 
-/// A layout that has been published to its final location.
-pub type FinalLayout = Layout<Final>;
-/// A layout that is still being written to in a staging entry.
-pub type StagingLayout = Layout<Staged>;
-/// The final install layout for a rock.
-pub type RockLayout = FinalLayout;
-
-impl<State> Layout<State> {
+impl RockLayout {
     /// Create the standard install layout rooted at `root`.
     pub fn new(root: PathBuf) -> Self {
         let etc = root.join("etc");
@@ -196,7 +176,6 @@ impl<State> Layout<State> {
             bin,
             conf,
             doc,
-            _state: PhantomData,
         }
     }
 
@@ -232,7 +211,7 @@ pub enum Error {
     Other(String),
 }
 
-impl<State> HasVariables for Layout<State> {
+impl HasVariables for RockLayout {
     fn get_variable(&self, var: &str) -> Result<Option<String>, GetVariableError> {
         Ok(match var {
             "PREFIX" => Some(path::quoted(&self.root)),
@@ -326,10 +305,6 @@ impl Tree {
 
     pub fn version(&self) -> &lua::Version {
         &self.version
-    }
-
-    pub(crate) fn prune_store(&self, referenced: &HashSet<PathBuf>) -> Result<(), Error> {
-        self.store.prune(referenced)
     }
 }
 
@@ -436,11 +411,11 @@ impl StagingTree {
         &self,
         tree: &Tree,
         package: &LockedPackage,
-        entry: Option<&Entry>,
+        entry: Option<&Path>,
         entry_type: EntryType,
     ) -> Result<(), Error> {
         if let Some(entry) = entry {
-            self.link_entry(entry)?;
+            self.link_entry(package, entry)?;
         }
 
         let binaries = self.finalize_view(tree, package, entry_type)?;
@@ -452,15 +427,15 @@ impl StagingTree {
         Ok(())
     }
 
-    fn link_entry(&self, entry: &Entry) -> Result<(), Error> {
-        let target = self.slot.layout_for(entry.package()).root;
+    fn link_entry(&self, package: &LockedPackage, entry: &Path) -> Result<(), Error> {
+        let target = self.slot.layout_for(&package.spec).root;
         if target
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
         {
             fs::sync::remove_dir_all(&target)?;
         }
-        fs::sync::link_dir(entry.path(), &target)?;
+        fs::sync::link_dir(entry, &target)?;
         Ok(())
     }
 
@@ -585,17 +560,7 @@ impl Slot {
     }
 
     pub fn match_rocks(&self, req: &package::Req) -> Result<RockMatches, Error> {
-        let found_packages = self.lockfile()?.find_rocks(req);
-        Ok(match NonEmpty::try_from(found_packages) {
-            Ok(found_packages) => {
-                if found_packages.len() == 1 {
-                    RockMatches::Single(found_packages.last().clone())
-                } else {
-                    RockMatches::Many(found_packages)
-                }
-            }
-            Err(_) => RockMatches::NotFound(req.clone()),
-        })
+        self.match_rocks_and(req, |_| true)
     }
 
     pub fn match_rocks_and<F>(&self, req: &package::Req, filter: F) -> Result<RockMatches, Error>
@@ -823,7 +788,6 @@ mod tests {
                 src: tree_path.join(format!("{id}-neorg@8.0.0-1/src")),
                 conf: tree_path.join(format!("{id}-neorg@8.0.0-1/etc/conf")),
                 doc: tree_path.join(format!("{id}-neorg@8.0.0-1/etc/doc")),
-                _state: std::marker::PhantomData,
             }
         );
     }

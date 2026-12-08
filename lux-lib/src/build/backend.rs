@@ -11,7 +11,7 @@ use crate::{
     config::Config,
     lockfile::LockedPackageSpec,
     lua, rockspec,
-    tree::{InstallSession, StagingLayout},
+    tree::{InstallSession, RockLayout},
     variables::{self, Environment},
 };
 
@@ -44,7 +44,7 @@ pub(crate) struct BuildInfo {
 
 pub(crate) fn substitute_variables(
     input: &str,
-    output_paths: &StagingLayout,
+    output_paths: &RockLayout,
     lua: &lua::Installation,
     external_dependencies: &HashMap<String, ExternalDependencyInfo>,
     config: &Config,

@@ -16,7 +16,7 @@ use crate::{
     lua,
     path::{self, Paths},
     rockspec,
-    tree::{self, InstallSession, StagingLayout},
+    tree::{self, InstallSession, RockLayout},
     variables,
 };
 
@@ -127,7 +127,7 @@ impl BuildBackend for rockspec::build::backend::Command {
 #[tracing::instrument(level = "trace", skip(config, output_paths))]
 async fn run_command(
     command: &str,
-    output_paths: &StagingLayout,
+    output_paths: &RockLayout,
     lua: &lua::Installation,
     external_dependencies: &HashMap<String, ExternalDependencyInfo>,
     config: &Config,

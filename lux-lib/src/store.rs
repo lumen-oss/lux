@@ -1,13 +1,10 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use crate::{
     build::Id as BuildId,
     fs,
     lockfile::{LockedPackage, LockedPackageSpec},
-    tree::{Error, FinalLayout, StagingLayout},
+    tree::{Error, RockLayout},
 };
 
 #[derive(Debug, Clone)]
@@ -15,74 +12,43 @@ pub(crate) struct Store {
     root: PathBuf,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Entry {
-    package: LockedPackageSpec,
-    path: PathBuf,
-}
-
-impl Entry {
-    pub(crate) fn package(&self) -> &LockedPackageSpec {
-        &self.package
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(crate) fn complete(&self) -> bool {
-        self.layout().rockspec_path().is_file()
-    }
-
-    pub(crate) fn layout(&self) -> FinalLayout {
-        FinalLayout::new(self.path.clone())
-    }
-}
-
 /// An entry that is still being built.
 #[derive(Debug)]
 pub(crate) struct StagingEntry {
-    package: LockedPackageSpec,
     staging: tempfile::TempDir,
     final_path: PathBuf,
 }
 
 impl StagingEntry {
-    pub(crate) fn layout(&self) -> StagingLayout {
-        StagingLayout::new(self.staging.path().to_path_buf())
+    pub(crate) fn layout(&self) -> RockLayout {
+        RockLayout::new(self.staging.path().to_path_buf())
     }
 
-    pub(crate) fn final_layout(&self) -> FinalLayout {
-        FinalLayout::new(self.final_path.clone())
+    pub(crate) fn final_layout(&self) -> RockLayout {
+        RockLayout::new(self.final_path.clone())
     }
 
     pub(crate) fn prepare(&self) -> Result<(), Error> {
-        prepare_layout(&self.layout())
+        let layout = self.layout();
+        fs::sync::create_dir_all(&layout.root)?;
+        fs::sync::create_dir_all(&layout.lib)?;
+        fs::sync::create_dir_all(&layout.src)?;
+        fs::sync::create_dir_all(&layout.etc)?;
+        fs::sync::create_dir_all(&layout.bin)?;
+        Ok(())
     }
 
     /// Move the fully built entry into its final location, replacing any
     /// existing entry.
-    pub(crate) fn promote(self) -> Result<Entry, Error> {
+    pub(crate) fn promote(self) -> Result<PathBuf, Error> {
         // NOTE(vhyrro): Even if this crashes mid-execution things still get
         // cleaned up and the next sync restores order.
         fs::sync::remove_path(&self.final_path)?;
         fs::sync::rename(self.staging.path(), &self.final_path)?;
         let _ = self.staging.keep();
 
-        Ok(Entry {
-            package: self.package,
-            path: self.final_path,
-        })
+        Ok(self.final_path)
     }
-}
-
-fn prepare_layout(layout: &StagingLayout) -> Result<(), Error> {
-    fs::sync::create_dir_all(&layout.root)?;
-    fs::sync::create_dir_all(&layout.lib)?;
-    fs::sync::create_dir_all(&layout.src)?;
-    fs::sync::create_dir_all(&layout.etc)?;
-    fs::sync::create_dir_all(&layout.bin)?;
-    Ok(())
 }
 
 impl Store {
@@ -102,26 +68,15 @@ impl Store {
             .map_err(|source| fs::Error::CreateTempDir { source })?;
 
         Ok(StagingEntry {
-            package: package.spec().clone(),
             staging,
             final_path: self.entry_path(package.spec(), &build_id),
         })
     }
 
-    /// Tries to find an already existing entry for a given package (does not create a new entry).
-    pub(crate) fn find(&self, package: &LockedPackageSpec, build_id: &BuildId) -> Option<Entry> {
-        let path = self.entry_path(package, build_id);
-
-        path.is_dir().then(|| Entry {
-            package: package.clone(),
-            path,
-        })
-    }
-
     /// Tries to find an already complete entry for a given package.
-    pub(crate) fn find_complete(&self, package: &LockedPackage) -> Option<Entry> {
-        self.find(&package.spec, &BuildId::from_package(package))
-            .filter(Entry::complete)
+    pub(crate) fn find_complete(&self, package: &LockedPackage) -> Option<PathBuf> {
+        let path = self.entry_path(&package.spec, &BuildId::from_package(package));
+        (path.is_dir() && RockLayout::new(path.clone()).rockspec_path().is_file()).then_some(path)
     }
 
     pub(crate) fn prune(&self, referenced: &HashSet<PathBuf>) -> Result<(), Error> {
@@ -214,7 +169,7 @@ mod tests {
         fs::sync::write(staging.layout().rockspec_path(), "return {}").unwrap();
         let entry = staging.promote().unwrap();
 
-        assert!(entry.complete());
+        assert!(entry.is_dir());
         assert!(store.find_complete(&package).is_some());
     }
 
@@ -235,7 +190,7 @@ mod tests {
 
         assert!(!replacement_root.exists());
         assert_eq!(
-            fs::sync::read_to_string(original.layout().rockspec_path()).unwrap(),
+            fs::sync::read_to_string(RockLayout::new(original).rockspec_path()).unwrap(),
             "original"
         );
     }
@@ -245,13 +200,7 @@ mod tests {
         let temp = assert_fs::TempDir::new().unwrap();
         let store = Store::new(temp.path().join("store/5.1"));
         let package = package();
-        let kept = store
-            .staging_entry(&package)
-            .unwrap()
-            .promote()
-            .unwrap()
-            .path()
-            .to_path_buf();
+        let kept = store.staging_entry(&package).unwrap().promote().unwrap();
 
         let unreferenced = store.root.join(format!("{}-other@1.0.0", "a".repeat(64)));
         fs::sync::create_dir_all(&unreferenced).unwrap();

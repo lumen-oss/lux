@@ -7,30 +7,25 @@ use std::{
 
 use super::Error;
 
-static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<LockInner>>>> = OnceLock::new();
+static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<File>>>> = OnceLock::new();
 
 /// An exclusive, advisory lock on a tree.
 ///
 /// The lock is held until the last [`TreeLock`] for the same tree is dropped.
 /// Acquiring the lock again in the same process is reentrant.
-#[derive(Debug, Clone)]
-pub struct TreeLock {
-    _inner: Arc<LockInner>,
-}
-
 #[derive(Debug)]
-struct LockInner {
-    _file: File,
+pub struct TreeLock {
+    _file: Arc<File>,
 }
 
 impl TreeLock {
     pub(crate) fn acquire(root: &Path) -> Result<Self, Error> {
-        let lock_path = lock_path(root)?;
+        let lock_path = lock_path(root);
         let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
         let mut locks = locks.lock().unwrap_or_else(|poison| poison.into_inner());
 
-        if let Some(inner) = locks.get(&lock_path).and_then(Weak::upgrade) {
-            return Ok(Self { _inner: inner });
+        if let Some(file) = locks.get(&lock_path).and_then(Weak::upgrade) {
+            return Ok(Self { _file: file });
         }
         locks.remove(&lock_path);
 
@@ -48,22 +43,16 @@ impl TreeLock {
             source,
         })?;
 
-        let inner = Arc::new(LockInner { _file: file });
-        locks.insert(lock_path, Arc::downgrade(&inner));
+        let file = Arc::new(file);
+        locks.insert(lock_path, Arc::downgrade(&file));
 
-        Ok(Self { _inner: inner })
+        Ok(Self { _file: file })
     }
 }
 
-fn lock_path(root: &Path) -> Result<PathBuf, Error> {
-    let file_name = root.file_name().ok_or_else(|| {
-        Error::Other(format!(
-            "cannot lock tree root '{}' without a file name",
-            root.display()
-        ))
-    })?;
-
-    Ok(root.with_file_name(format!("{}.lock", file_name.to_string_lossy())))
+fn lock_path(root: &Path) -> PathBuf {
+    let file_name = root.file_name().unwrap_or_default();
+    root.with_file_name(format!("{}.lock", file_name.to_string_lossy()))
 }
 
 #[cfg(test)]
@@ -73,7 +62,7 @@ mod tests {
     #[test]
     fn lock_path_is_a_sibling_of_the_tree_root() {
         assert_eq!(
-            lock_path(Path::new("/tmp/work/.lux")).unwrap(),
+            lock_path(Path::new("/tmp/work/.lux")),
             PathBuf::from("/tmp/work/.lux.lock")
         );
     }
@@ -89,10 +78,5 @@ mod tests {
 
         drop(first);
         drop(second);
-    }
-
-    #[test]
-    fn root_without_a_file_name_is_rejected() {
-        assert!(matches!(lock_path(Path::new("")), Err(Error::Other(_))));
     }
 }

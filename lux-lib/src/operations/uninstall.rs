@@ -2,7 +2,7 @@ use std::io;
 
 use crate::fs;
 use crate::lockfile::{FlushLockfileError, LockedPackage, LockedPackageId};
-use crate::tree::{self, EntryType, UninstallTarget};
+use crate::tree::{self, EntryType, InstallSession};
 use bon::Builder;
 use itertools::Itertools;
 use miette::Diagnostic;
@@ -26,7 +26,7 @@ pub enum Error {
 #[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
 pub struct Uninstall<'a, T>
 where
-    T: UninstallTarget,
+    T: InstallSession,
 {
     #[builder(field)]
     packages: Vec<LockedPackageId>,
@@ -35,7 +35,7 @@ where
 
 impl<'a, T, State> UninstallBuilder<'a, T, State>
 where
-    T: UninstallTarget,
+    T: InstallSession,
     State: uninstall_builder::State,
 {
     /// Add packages to remove.
@@ -57,7 +57,7 @@ where
 
 impl<T, State> UninstallBuilder<'_, T, State>
 where
-    T: UninstallTarget,
+    T: InstallSession,
     State: uninstall_builder::State + uninstall_builder::IsComplete,
 {
     /// Remove the packages.
@@ -70,7 +70,7 @@ where
 // TODO: Remove dependencies recursively too!
 fn remove<T>(package_ids: Vec<LockedPackageId>, tree: &T) -> Result<Vec<LockedPackageId>, Error>
 where
-    T: UninstallTarget,
+    T: InstallSession,
 {
     let lockfile = tree.lockfile()?;
 
@@ -109,7 +109,7 @@ where
 )]
 fn remove_package<T>(package: &LockedPackage, tree: &T, entry_type: EntryType) -> Result<(), Error>
 where
-    T: UninstallTarget,
+    T: InstallSession,
 {
     tree.cleanup(package, entry_type)?;
     Ok(())

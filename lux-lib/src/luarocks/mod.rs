@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{fs, project, tree::StagingLayout};
+use crate::{fs, project, tree::RockLayout};
 use miette::Diagnostic;
 use thiserror::Error;
 
@@ -86,7 +86,7 @@ async fn install_bin_manifest_entries(
 
 pub(crate) async fn install_rock_manifest(
     sources: RockManifestSources,
-    layout: &StagingLayout,
+    layout: &RockLayout,
     bin_dest: &Path,
 ) -> Result<(), Error> {
     let rock_manifest_file = sources.root.join("rock_manifest");

@@ -1,12 +1,15 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard},
+};
 
 use crate::{
     fs,
     lockfile::{LockedPackage, LockedPackageId, LockedPackageSpec},
     store::StagingEntry,
     tree::{
-        EntryType, Error, FinalLayout, InstallSession, InstallView, Slot, StagingLayout,
-        StagingTree, Tree, TreeLock, UninstallTarget,
+        EntryType, Error, InstallSession, InstallView, RockLayout, Slot, StagingTree, Tree,
+        TreeLock,
     },
 };
 
@@ -46,11 +49,14 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    fn ensure_no_pending(&self) -> Result<(), Error> {
-        let pending = self
-            .pending
+    fn pending(&self) -> MutexGuard<'_, HashMap<LockedPackageId, StagingEntry>> {
+        self.pending
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn ensure_no_pending(&self) -> Result<(), Error> {
+        let pending = self.pending();
 
         if pending.is_empty() {
             return Ok(());
@@ -64,10 +70,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn pending_entry(&self, id: &LockedPackageId) -> Option<StagingEntry> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(id)
+        self.pending().remove(id)
     }
 }
 
@@ -85,13 +88,8 @@ impl InstallView for Transaction<'_> {
         Transaction::new(self.tree, &slot)
     }
 
-    fn layout_for(&self, package: &LockedPackageSpec) -> FinalLayout {
-        if let Some(entry) = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(&package.id())
-        {
+    fn layout_for(&self, package: &LockedPackageSpec) -> RockLayout {
+        if let Some(entry) = self.pending().get(&package.id()) {
             entry.final_layout()
         } else {
             self.staging.slot().layout_for(package)
@@ -100,24 +98,16 @@ impl InstallView for Transaction<'_> {
 }
 
 impl InstallSession for Transaction<'_> {
-    fn staging_layout_for(&self, package: &LockedPackageSpec) -> StagingLayout {
-        if let Some(entry) = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(&package.id())
-        {
+    fn staging_layout_for(&self, package: &LockedPackageSpec) -> RockLayout {
+        if let Some(entry) = self.pending().get(&package.id()) {
             entry.layout()
         } else {
-            StagingLayout::new(self.staging.slot().layout_for(package).root)
+            self.staging.slot().layout_for(package)
         }
     }
 
     fn prepare(&self, package: &LockedPackage) -> Result<(), Error> {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut pending = self.pending();
         if pending.contains_key(&package.id()) {
             return Ok(());
         }
@@ -138,7 +128,7 @@ impl InstallSession for Transaction<'_> {
         };
 
         self.staging
-            .publish(self.tree, package, Some(&entry), entry_type)?;
+            .publish(self.tree, package, Some(entry.as_path()), entry_type)?;
 
         Ok(Some(package.clone()))
     }
@@ -149,7 +139,7 @@ impl InstallSession for Transaction<'_> {
             .map(StagingEntry::promote)
             .transpose()?;
         self.staging
-            .publish(self.tree, package, pending.as_ref(), entry_type)
+            .publish(self.tree, package, pending.as_deref(), entry_type)
     }
 
     fn cleanup(&self, package: &LockedPackage, entry_type: EntryType) -> Result<(), Error> {
@@ -172,19 +162,14 @@ impl InstallSession for Transaction<'_> {
             .into_iter()
             .flat_map(|binaries| binaries.iter())
         {
-            let binary_path = slot.bin().join(relative_binary_path);
-            if binary_path.symlink_metadata().is_ok() {
-                fs::sync::remove_file(binary_path)?;
-            }
-
-            let unwrapped_binary_path = slot.unwrapped_bin().join(relative_binary_path);
-            if unwrapped_binary_path.symlink_metadata().is_ok() {
-                fs::sync::remove_file(unwrapped_binary_path)?;
+            for dir in [slot.bin(), slot.unwrapped_bin()] {
+                let binary_path = dir.join(relative_binary_path);
+                if binary_path.symlink_metadata().is_ok() {
+                    fs::sync::remove_file(binary_path)?;
+                }
             }
         }
 
         Ok(())
     }
 }
-
-impl UninstallTarget for Transaction<'_> {}

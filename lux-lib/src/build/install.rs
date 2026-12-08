@@ -17,7 +17,7 @@ use crate::{
     fs, lua,
     path::{self, Paths},
     rockspec,
-    tree::{InstallView, StagingLayout},
+    tree::{InstallView, RockLayout},
 };
 
 #[derive(Debug, Error, Diagnostic)]
@@ -85,7 +85,7 @@ pub(crate) async fn binary(
     source: &Path,
     target: &str,
     tree: &impl InstallView,
-    layout: &StagingLayout,
+    layout: &RockLayout,
     final_bin_dir: &Path,
     lua: &lua::Installation,
     deploy: &rockspec::deploy::Spec,

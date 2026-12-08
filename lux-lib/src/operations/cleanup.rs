@@ -42,7 +42,7 @@ where
             }
         }
 
-        tree.prune_store(&referenced)?;
+        tree.store().prune(&referenced)?;
 
         for slot in slots {
             prune_stale_slots(slot)?;
