@@ -206,8 +206,9 @@ where
         return Err(Error::ConflictingEntrypoints(unforced_conflicts.join("\n")));
     }
 
-    // FIXME(vhyrro): non-transactional. If an error occurs this removes the conflicting package
-    // without installing the substitute. Implement transactions at some point.
+    // Removing conflicting entrypoints and installing their replacements must
+    // either both happen or neither, so guard the whole tree from here on.
+    let transaction = tree.transaction()?;
     let conflicting_entrypoints = conflicting_entrypoints.into_values().collect_vec();
     for package in &conflicting_entrypoints {
         tree.cleanup(package, tree::EntryType::Entrypoint)?;
@@ -270,6 +271,8 @@ where
         }
         Ok::<_, io::Error>(())
     })?;
+
+    transaction.commit()?;
 
     Ok((built, handle))
 }

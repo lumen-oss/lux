@@ -22,9 +22,11 @@ use thiserror::Error;
 mod dist;
 mod layout;
 mod list;
+mod transaction;
 
 pub use dist::*;
 pub use layout::*;
+pub use transaction::Transaction;
 
 const LOCKFILE_NAME: &str = "lux.lock";
 
@@ -43,6 +45,10 @@ pub trait InstallTree {
     fn version(&self) -> &lua::Version;
     /// The root directory of the tree
     fn root(&self) -> PathBuf;
+    /// Start a rollback guard for changes to this tree.
+    fn transaction(&self) -> Result<Transaction, Error> {
+        Ok(Transaction::noop())
+    }
     /// Where wrapped package binaries are installed
     fn bin(&self) -> PathBuf;
     /// Where unwrapped package binaries are installed
@@ -283,6 +289,10 @@ impl InstallTree for Tree {
 
     fn root(&self) -> PathBuf {
         self.root_parent.join(self.version.to_string())
+    }
+
+    fn transaction(&self) -> Result<Transaction, Error> {
+        Transaction::begin(self.root())
     }
 
     fn prepare(&self, package: &locked_package::Spec) -> Result<(), Error> {

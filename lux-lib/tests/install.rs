@@ -9,7 +9,7 @@ use lux_lib::{
     operations::{self, install},
     package::db::PackageDB,
     rockspec,
-    tree::EntryType,
+    tree::{EntryType, InstallTree},
 };
 use std::path::PathBuf;
 use walkdir::WalkDir;
@@ -121,6 +121,99 @@ async fn no_build_artifacts_in_cwd() {
         .filter(|file| !cwd_content_before_install.contains(file))
         .collect_vec();
     assert_eq!(build_artifacts, vec![] as Vec<PathBuf>)
+}
+
+#[tokio::test]
+async fn failed_install_rolls_back_the_tree() {
+    let projects = TempDir::new().unwrap();
+    let foo = projects.path().join("foo");
+    let bar = projects.path().join("bar");
+    std::fs::create_dir_all(foo.join("lua")).unwrap();
+    std::fs::create_dir_all(&bar).unwrap();
+    std::fs::write(foo.join("lua/tx_foo.lua"), "return {}").unwrap();
+
+    std::fs::write(
+        foo.join("lux.toml"),
+        r#"
+package = "tx-foo"
+version = "1.0.0"
+lua = ">=5.1"
+
+[build]
+type = "builtin"
+
+[build.modules]
+"tx_foo" = "lua/tx_foo.lua"
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        bar.join("lux.toml"),
+        r#"
+package = "tx-bar"
+version = "1.0.0"
+lua = ">=5.1"
+
+[build_dependencies.tx-foo]
+path = "../foo"
+version = "1.0.0"
+
+[build]
+type = "command"
+build_command = "exit 1"
+"#,
+    )
+    .unwrap();
+
+    let tree_dir = TempDir::new().unwrap();
+    let lua_version = lua::detect::installed_version().or(Some(lua::Version::Lua51));
+    let config = config::Builder::new()
+        .unwrap()
+        .user_tree(Some(tree_dir.to_path_buf()))
+        .lua_version(lua_version)
+        .no_progress(Some(true))
+        .build()
+        .unwrap();
+    let tree = config
+        .user_tree(lua::Version::from(&config).unwrap().clone())
+        .unwrap();
+
+    let install_spec = install::Spec::new("tx-bar@1.0.0".parse().unwrap(), EntryType::Entrypoint)
+        .source(rockspec::source::Spec::File(bar))
+        .build_behaviour(build::Behaviour::Force)
+        .build();
+    let err = match InstallPackages::new(&config, &tree)
+        .package(install_spec)
+        .package_db(PackageDB::from_config(&config).await.unwrap())
+        .install()
+        .await
+    {
+        Ok(_) => panic!("install should have failed"),
+        Err(err) => err,
+    };
+
+    let err = format!("{err:?}");
+    assert!(
+        err.contains("exit 1"),
+        "the install should fail in tx-bar's build command, got: {err}"
+    );
+    assert!(
+        tree.list().unwrap().is_empty(),
+        "the failed install left packages in the tree lockfile"
+    );
+    let build_tree = tree.build_tree(&config).unwrap();
+    assert!(
+        build_tree.list().unwrap().is_empty(),
+        "the failed install left build dependencies in the build tree lockfile"
+    );
+    for suffix in [".tx", ".tx-ok"] {
+        let marker = PathBuf::from(format!("{}{suffix}", tree.root().display()));
+        assert!(
+            !marker.exists(),
+            "transaction marker left behind: {marker:?}"
+        );
+    }
 }
 
 #[cfg(test)]

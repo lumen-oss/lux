@@ -125,8 +125,11 @@ where
                 let cursor = Cursor::new(self.rock_bytes);
                 let mut zip = zip::ZipArchive::new(cursor)?;
                 zip.extract(&unpack_dir)?;
-                self.tree.prepare(&package.spec)?;
                 let layout = self.tree.layout_for(&package.spec);
+                if layout.root != self.tree.root() && layout.root.exists() {
+                    fs::sync::remove_tree(&layout.root)?;
+                }
+                self.tree.prepare(&package.spec)?;
                 let sources = RockManifestSources {
                     root: unpack_dir.path().to_path_buf(),
                     lib: unpack_dir.path().join("lib"),
