@@ -90,6 +90,8 @@ async fn remove(
         })
         .collect_vec();
 
+    let transaction = tree.transaction()?;
+
     futures::stream::iter(packages.into_iter().map(|(package, entry_type)| {
         let tree = tree.clone();
         tokio::spawn(
@@ -108,6 +110,8 @@ async fn remove(
 
         Ok::<_, io::Error>(())
     })?;
+
+    transaction.commit()?;
 
     Ok(package_ids)
 }

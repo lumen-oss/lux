@@ -338,11 +338,18 @@ impl TypedUserData for OperationsModule {
         methods.document("Set the pinned state of a package");
         methods.param("package_id", "ID of the package to pin");
         methods.param("tree", "Install tree");
+        methods.param("config", "Lux config");
         methods.param("pin_state", "The pinned state to set");
         methods.add_function(
             "pin",
-            |_, (package_id, tree, pin_state): (LockedPackageIdLua, TreeLua, PinnedStateLua)| {
-                pin::set_state(&package_id.0, &tree.0, pin_state.0).into_lua_err()
+            |_,
+             (package_id, tree, config, pin_state): (
+                LockedPackageIdLua,
+                TreeLua,
+                ConfigLua,
+                PinnedStateLua,
+            )| {
+                pin::set_state(&package_id.0, &tree.0, &config.0, pin_state.0).into_lua_err()
             },
         );
     }

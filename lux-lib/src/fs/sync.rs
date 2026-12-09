@@ -60,6 +60,26 @@ pub(crate) fn write_atomic(
     Ok(())
 }
 
+/// Wrapped [`fs::rename`].
+pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<(), super::Error> {
+    let from = from.as_ref();
+    let to = to.as_ref();
+    fs::rename(from, to).map_err(|source| super::Error::Rename {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    })
+}
+
+/// Wrapped [`fs::read_link`].
+pub(crate) fn read_link(path: impl AsRef<Path>) -> Result<PathBuf, super::Error> {
+    let path = path.as_ref();
+    fs::read_link(path).map_err(|source| super::Error::ReadLink {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 /// Wrapped [`fs::copy`].
 pub(crate) fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64, super::Error> {
     let from = from.as_ref();
@@ -158,22 +178,22 @@ fn remove_link(link: &Path) -> Result<(), super::Error> {
 }
 
 #[cfg(unix)]
-fn symlink_file(target: &Path, link: &Path) -> Result<(), super::Error> {
+pub(crate) fn symlink_file(target: &Path, link: &Path) -> Result<(), super::Error> {
     super::unix::symlink(target, link)
 }
 
 #[cfg(windows)]
-fn symlink_file(target: &Path, link: &Path) -> Result<(), super::Error> {
+pub(crate) fn symlink_file(target: &Path, link: &Path) -> Result<(), super::Error> {
     super::windows::symlink_file(target, link)
 }
 
 #[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> Result<(), super::Error> {
+pub(crate) fn symlink_dir(target: &Path, link: &Path) -> Result<(), super::Error> {
     super::unix::symlink(target, link)
 }
 
 #[cfg(windows)]
-fn symlink_dir(target: &Path, link: &Path) -> Result<(), super::Error> {
+pub(crate) fn symlink_dir(target: &Path, link: &Path) -> Result<(), super::Error> {
     super::windows::symlink_dir(target, link)
 }
 
@@ -215,6 +235,76 @@ pub(crate) fn remove_file(path: impl AsRef<Path>) -> Result<(), super::Error> {
 pub(crate) fn remove_dir_all(path: impl AsRef<Path>) -> Result<(), super::Error> {
     let path = path.as_ref();
     fs::remove_dir_all(path).map_err(|source| super::Error::RemoveDirAll {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Removes `path`, making every entry writable first.
+///
+/// Unlike [`remove_dir_all`], this also works for trees containing read-only
+/// files, which would otherwise block deletion on Windows. Missing paths are
+/// treated as already removed.
+pub(crate) fn remove_tree(path: impl AsRef<Path>) -> Result<(), super::Error> {
+    let path = path.as_ref();
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_dir() => return remove_link(path),
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(super::Error::Metadata {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    for entry in walkdir::WalkDir::new(path).contents_first(true) {
+        let entry = entry.map_err(|err| super::Error::Other(err.to_string()))?;
+        make_removable(entry.path())?;
+    }
+
+    remove_dir_all(path)
+}
+
+#[cfg(unix)]
+fn make_removable(path: &Path) -> Result<(), super::Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = fs::symlink_metadata(path).map_err(|source| super::Error::Metadata {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+
+    let mut permissions = metadata.permissions();
+    let required = if metadata.is_dir() { 0o700 } else { 0o200 };
+    if permissions.mode() & required != required {
+        permissions.set_mode(permissions.mode() | required);
+        fs::set_permissions(path, permissions).map_err(|source| super::Error::SetPermissions {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_removable(path: &Path) -> Result<(), super::Error> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| super::Error::Metadata {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.permissions().readonly() {
+        return Ok(());
+    }
+
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions).map_err(|source| super::Error::SetPermissions {
         path: path.to_path_buf(),
         source,
     })

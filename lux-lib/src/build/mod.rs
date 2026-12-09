@@ -362,10 +362,13 @@ where
         }
     }
 
-    // TODO(vhyrro): When we implement transactionality make this a Drop guard
-    // or something else.
-    tree.prepare(&package.spec)?;
     let layout = tree.layout_for(&package.spec);
+    // The transaction snapshot shares inodes with the live tree, so writing
+    // into an existing layout would also modify the backup.
+    if layout.root != tree.root() && layout.root.exists() {
+        fs::sync::remove_tree(&layout.root)?;
+    }
+    tree.prepare(&package.spec)?;
 
     let rock_source = rockspec.source().current_platform();
     let build_dir = resolve_source_dir(

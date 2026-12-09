@@ -88,6 +88,8 @@ pub fn set_state(
         });
     }
 
+    let transaction = tree.transaction()?;
+
     fs::sync::create_dir_all(&layout.root)?;
 
     fs_extra::move_items(&items, layout.root, &CopyOptions::new())?;
@@ -102,6 +104,8 @@ pub fn set_state(
 
         Ok::<_, io::Error>(())
     })?;
+
+    transaction.commit()?;
 
     Ok(())
 }

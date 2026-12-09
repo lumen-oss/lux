@@ -126,6 +126,15 @@ pub enum Error {
         to: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error("failed to read link '{}'", path.display())]
+    #[diagnostic(
+        code(lux_lib::fs::read_link),
+        help("ensure '{}' exists and is a symbolic link", path.display())
+    )]
+    ReadLink {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("failed to set permissions on '{}'", path.display())]
     #[diagnostic(
         code(lux_lib::fs::set_permissions),
