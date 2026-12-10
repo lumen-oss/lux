@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use crate::fs;
 
+use super::TreeLock;
+
 const BACKUP_SUFFIX: &str = ".tx";
 const COMMITTED_SUFFIX: &str = ".tx-ok";
 
@@ -13,6 +15,7 @@ pub struct Transaction {
     live: PathBuf,
     backup: Option<PathBuf>,
     committed: bool,
+    _lock: Option<TreeLock>,
 }
 
 impl Transaction {
@@ -21,19 +24,21 @@ impl Transaction {
             live: PathBuf::new(),
             backup: None,
             committed: true,
+            _lock: None,
         }
     }
 
-    pub(crate) fn begin(live: impl AsRef<Path>) -> Result<Self, super::Error> {
+    pub(crate) fn begin(live: impl AsRef<Path>, no_progress: bool) -> Result<Self, super::Error> {
         let live = live.as_ref().to_path_buf();
+        let lock = TreeLock::acquire(&live, no_progress)?;
         let backup = sibling(&live, BACKUP_SUFFIX);
         let done = sibling(&live, COMMITTED_SUFFIX);
 
-        // A leftover `.tx-ok` means a previous transaction committed but
+        // A leftover `*.COMMITTED_SUFFIX` means a previous transaction committed but
         // crashed before removing its backup
         fs::sync::remove_tree(&done)?;
 
-        // A leftover `.tx` means a previous transaction did not commit
+        // A leftover `*.BACKUP_SUFFIX` means a previous transaction did not commit
         if backup.exists() {
             fs::sync::remove_tree(&live)?;
             fs::sync::rename(&backup, &live)?;
@@ -45,6 +50,7 @@ impl Transaction {
                 live,
                 backup: None,
                 committed: false,
+                _lock: Some(lock),
             });
         }
 
@@ -59,6 +65,7 @@ impl Transaction {
             live,
             backup: Some(backup),
             committed: false,
+            _lock: Some(lock),
         })
     }
 
@@ -177,7 +184,7 @@ mod tests {
         tree(&live);
 
         {
-            let _transaction = Transaction::begin(live.path()).unwrap();
+            let _transaction = Transaction::begin(live.path(), true).unwrap();
             std::fs::remove_file(live.child("lux.lock").path()).unwrap();
             std::fs::remove_dir_all(live.child("rock").child("lib").path()).unwrap();
         }
@@ -199,7 +206,7 @@ mod tests {
         let live = temp.child("5.1");
         tree(&live);
 
-        let transaction = Transaction::begin(live.path()).unwrap();
+        let transaction = Transaction::begin(live.path(), true).unwrap();
         live.child("lux.lock").write_str("changed").unwrap();
         transaction.commit().unwrap();
 
@@ -222,7 +229,7 @@ mod tests {
         live.create_dir_all().unwrap();
         live.child("lux.lock").write_str("partial").unwrap();
 
-        let transaction = Transaction::begin(live.path()).unwrap();
+        let transaction = Transaction::begin(live.path(), true).unwrap();
         assert_eq!(
             std::fs::read_to_string(live.child("lux.lock").path()).unwrap(),
             "original"
@@ -233,21 +240,5 @@ mod tests {
             std::fs::read_to_string(live.child("lux.lock").path()).unwrap(),
             "original"
         );
-    }
-
-    #[test]
-    fn rollback_removes_read_only_files() {
-        let temp = assert_fs::TempDir::new().unwrap();
-        let live = temp.child("5.1");
-        tree(&live);
-
-        let file = live.child("rock").child("lib").child("rock.lua");
-        let mut permissions = std::fs::metadata(file.path()).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(file.path(), permissions).unwrap();
-
-        drop(Transaction::begin(live.path()).unwrap());
-
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "original");
     }
 }

@@ -240,74 +240,18 @@ pub(crate) fn remove_dir_all(path: impl AsRef<Path>) -> Result<(), super::Error>
     })
 }
 
-/// Removes `path`, making every entry writable first.
-///
-/// Unlike [`remove_dir_all`], this also works for trees containing read-only
-/// files, which would otherwise block deletion on Windows. Missing paths are
-/// treated as already removed.
+/// Removes `path`. Missing paths are treated as already removed.
 pub(crate) fn remove_tree(path: impl AsRef<Path>) -> Result<(), super::Error> {
     let path = path.as_ref();
     match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_dir() => return remove_link(path),
-        Ok(_) => {}
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(super::Error::Metadata {
-                path: path.to_path_buf(),
-                source,
-            })
-        }
-    }
-
-    for entry in walkdir::WalkDir::new(path).contents_first(true) {
-        let entry = entry.map_err(|err| super::Error::Other(err.to_string()))?;
-        make_removable(entry.path())?;
-    }
-
-    remove_dir_all(path)
-}
-
-#[cfg(unix)]
-fn make_removable(path: &Path) -> Result<(), super::Error> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = fs::symlink_metadata(path).map_err(|source| super::Error::Metadata {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Ok(());
-    }
-
-    let mut permissions = metadata.permissions();
-    let required = if metadata.is_dir() { 0o700 } else { 0o200 };
-    if permissions.mode() & required != required {
-        permissions.set_mode(permissions.mode() | required);
-        fs::set_permissions(path, permissions).map_err(|source| super::Error::SetPermissions {
+        Ok(metadata) if !metadata.is_dir() => remove_link(path),
+        Ok(_) => remove_dir_all(path),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(super::Error::Metadata {
             path: path.to_path_buf(),
             source,
-        })?;
+        }),
     }
-
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn make_removable(path: &Path) -> Result<(), super::Error> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| super::Error::Metadata {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.permissions().readonly() {
-        return Ok(());
-    }
-
-    let mut permissions = metadata.permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(path, permissions).map_err(|source| super::Error::SetPermissions {
-        path: path.to_path_buf(),
-        source,
-    })
 }
 
 /// Wrapped [`fs::read_dir`].

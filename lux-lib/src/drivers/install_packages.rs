@@ -206,9 +206,7 @@ where
         return Err(Error::ConflictingEntrypoints(unforced_conflicts.join("\n")));
     }
 
-    // Removing conflicting entrypoints and installing their replacements must
-    // either both happen or neither, so guard the whole tree from here on.
-    let transaction = tree.transaction()?;
+    let transaction = tree.transaction(config)?;
     let conflicting_entrypoints = conflicting_entrypoints.into_values().collect_vec();
     for package in &conflicting_entrypoints {
         tree.cleanup(package, tree::EntryType::Entrypoint)?;

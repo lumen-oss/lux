@@ -90,7 +90,7 @@ async fn remove(
         })
         .collect_vec();
 
-    let transaction = tree.transaction()?;
+    let transaction = tree.transaction(config)?;
 
     futures::stream::iter(packages.into_iter().map(|(package, entry_type)| {
         let tree = tree.clone();
