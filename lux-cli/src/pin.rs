@@ -95,7 +95,7 @@ pub async fn set_pinned_state(data: ChangePin, config: Config, pin: PinnedState)
             for package in &data.package_req {
                 match tree.match_rocks_and(package, |package| pin != package.pinned())? {
                     RockMatches::Single(rock) => {
-                        pin::set_state(&rock, &tree, pin)?;
+                        pin::set_state(&rock, &tree, &config, pin)?;
                     }
                     RockMatches::Many(_) => {
                         return Err(miette!(

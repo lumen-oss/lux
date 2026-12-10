@@ -363,8 +363,6 @@ where
     }
 
     let layout = tree.layout_for(&package.spec);
-    // The transaction snapshot shares inodes with the live tree, so writing
-    // into an existing layout would also modify the backup.
     if layout.root != tree.root() && layout.root.exists() {
         fs::sync::remove_tree(&layout.root)?;
     }

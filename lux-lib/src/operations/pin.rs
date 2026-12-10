@@ -3,6 +3,7 @@ use crate::package;
 use std::io;
 
 use crate::{
+    config::Config,
     fs,
     lockfile::{FlushLockfileError, PinnedState},
     tree::{self, InstallTree, Tree},
@@ -51,6 +52,7 @@ pub enum Error {
 pub fn set_state(
     package_id: &locked_package::ID,
     tree: &Tree,
+    config: &Config,
     pin: PinnedState,
 ) -> Result<(), Error> {
     let lockfile = tree.lockfile()?;
@@ -88,7 +90,7 @@ pub fn set_state(
         });
     }
 
-    let transaction = tree.transaction()?;
+    let transaction = tree.transaction(config)?;
 
     fs::sync::create_dir_all(&layout.root)?;
 

@@ -22,10 +22,12 @@ use thiserror::Error;
 mod dist;
 mod layout;
 mod list;
+mod lock;
 mod transaction;
 
 pub use dist::*;
 pub use layout::*;
+pub use lock::*;
 pub use transaction::Transaction;
 
 const LOCKFILE_NAME: &str = "lux.lock";
@@ -46,7 +48,7 @@ pub trait InstallTree {
     /// The root directory of the tree
     fn root(&self) -> PathBuf;
     /// Start a rollback guard for changes to this tree.
-    fn transaction(&self) -> Result<Transaction, Error> {
+    fn transaction(&self, _config: &Config) -> Result<Transaction, Error> {
         Ok(Transaction::noop())
     }
     /// Where wrapped package binaries are installed
@@ -165,6 +167,8 @@ pub enum Error {
     Lockfile(#[from] lockfile::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("failed to lock tree at '{}'", path.display())]
+    Lock { path: PathBuf, source: io::Error },
 }
 
 impl HasVariables for RockLayout {
@@ -291,8 +295,8 @@ impl InstallTree for Tree {
         self.root_parent.join(self.version.to_string())
     }
 
-    fn transaction(&self) -> Result<Transaction, Error> {
-        Transaction::begin(self.root())
+    fn transaction(&self, config: &Config) -> Result<Transaction, Error> {
+        Transaction::begin(self.root(), config.no_progress())
     }
 
     fn prepare(&self, package: &locked_package::Spec) -> Result<(), Error> {
