@@ -57,7 +57,7 @@ target-lexicon = "0.13"
 tempfile = "3.27"
 toml = "1.0"
 tokio = { version = "1.52", features = ["full"] }
-walkdir = "2.5"
+walkdir = "3.0"
 which = "8.0"
 zip = "9.0"
 
