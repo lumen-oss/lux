@@ -214,30 +214,44 @@ fn is_src_rock_url(source_url: &RemotePackageSourceUrl) -> bool {
     }
 }
 
-/// Resolves the source root of a fetched source.
+/// Resolves the source root inside an unpacked source rock.
 ///
-/// A `.src.rock` packs a Git checkout in a `<repository>` directory.
-/// That directory is the source root when the archive has no other entry besides the
-/// rockspec. Otherwise the source root is the unpacked root.
+/// The source root is the single non-rockspec directory when it matches the
+/// wrapper name for the source: `<repository>` for git sources, or
+/// `<package>-<version>` for local directory sources. Otherwise the source
+/// root is the unpacked root.
 ///
-/// For a git source rock containing `foo/`:
+/// This only applies when the source URL points at a `.src.rock`; otherwise
+/// the unpacked root is returned.
 ///
-/// | unpacked contents        | returned source root |
-/// |--------------------------|----------------------|
-/// | `foo/` and the rockspec  | `<unpacked>/foo`     |
-/// | source files at the root | `<unpacked>`         |
+/// LuaRocks adds the wrapper when packing a source rock, while unwrapped
+/// source trees are left untouched.
+///
+/// Examples:
+///
+/// | unpacked contents               | returned source root             |
+/// |---------------------------------|----------------------------------|
+/// | `foo/` and the rockspec         | `<unpacked>/foo`                 |
+/// | `foo-1.0.0-1/` and the rockspec | `<unpacked>/foo-1.0.0-1`         |
+/// | source files at the root        | `<unpacked>`                     |
 fn src_rock_source_root<R: Rockspec>(
     rockspec: &R,
     source_url: &RemotePackageSourceUrl,
     unpacked_root: &Path,
 ) -> PathBuf {
-    let git = match &rockspec.source().current_platform().source_spec {
-        rockspec::source::Spec::Git(git) if is_src_rock_url(source_url) => git,
+    if !is_src_rock_url(source_url) {
+        return unpacked_root.to_path_buf();
+    }
+    let wrapper = match &rockspec.source().current_platform().source_spec {
+        rockspec::source::Spec::Git(git) => git.url.repo().to_string(),
+        rockspec::source::Spec::File(_) => {
+            format!("{}-{}", rockspec.package(), rockspec.version())
+        }
         _ => return unpacked_root.to_path_buf(),
     };
-    let repo_dir = unpacked_root.join(git.url.repo());
+    let wrapper_dir = unpacked_root.join(wrapper);
     match unpack::single_non_rockspec_entry(unpacked_root) {
-        Ok(Some(entry)) if entry == repo_dir && entry.is_dir() => repo_dir,
+        Ok(Some(entry)) if entry == wrapper_dir && entry.is_dir() => wrapper_dir,
         _ => unpacked_root.to_path_buf(),
     }
 }
@@ -401,5 +415,37 @@ source = { url = "git+https://github.com/lunarmodules/busted.git", tag = "v2.3.0
 
         assert_eq!(source_root, temp_dir.path().join("busted"));
         assert!(source_root.join("busted.lua").is_file());
+    }
+    #[test]
+    fn local_directory_src_rock_strips_package_wrapper() {
+        let source = tempfile::TempDir::new().unwrap();
+        let rockspec_content = format!(
+            r#"
+package = "foo"
+version = "1.0.0-1"
+source = {{ url = "file://{}" }}
+build = {{ type = "builtin" }}
+"#,
+            source.path().display()
+        );
+        let rockspec = crate::rockspec::lua::Remote::new(&rockspec_content).unwrap();
+
+        let unpacked = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            unpacked.path().join("foo-1.0.0-1.rockspec"),
+            &rockspec_content,
+        )
+        .unwrap();
+        let wrapper = unpacked.path().join("foo-1.0.0-1");
+        std::fs::create_dir(&wrapper).unwrap();
+        std::fs::write(wrapper.join("foo.lua"), "return {}").unwrap();
+
+        let source_url = RemotePackageSourceUrl::Url {
+            url: "https://luarocks.org/foo-1.0.0-1.src.rock".parse().unwrap(),
+        };
+        assert_eq!(
+            src_rock_source_root(&rockspec, &source_url, unpacked.path()),
+            wrapper
+        );
     }
 }
