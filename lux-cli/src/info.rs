@@ -1,8 +1,13 @@
 use clap::Args;
 use lux_lib::package;
-use lux_lib::{config::Config, operations, rockspec::Rockspec, tree::InstallTree};
-
-use miette::Result;
+use lux_lib::{
+    config::Config,
+    operations::resolve::{self, Dependencies, ResolvedDependencies},
+    rockspec::{lua_dependency, Rockspec},
+    tree::InstallTree,
+};
+use miette::{IntoDiagnostic, Result};
+use text_trees::{FormatCharacters, StringTreeNode, TreeFormatting};
 
 use crate::workspace::current_workspace_or_user_tree;
 
@@ -11,55 +16,139 @@ pub struct Info {
     package: package::Req,
 }
 
+struct PackageInfo {
+    name: String,
+    version: String,
+    summary: Option<String>,
+    description: Option<String>,
+    license: Option<String>,
+    maintainer: Option<String>,
+    installed_in: Option<String>,
+    lua: Option<String>,
+    dependencies: Vec<resolve::Dependency>,
+    build_dependencies: Vec<String>,
+    test_dependencies: Vec<String>,
+}
+
 pub async fn info(data: Info, config: Config) -> Result<()> {
     let tree = current_workspace_or_user_tree(&config)?;
 
-    let rockspec = operations::Download::new(&data.package, &config)
-        .download_rockspec()
-        .await?
-        .rockspec;
+    let ResolvedDependencies {
+        rockspec,
+        dependencies,
+    } = Dependencies::new(&data.package, &config).resolve().await?;
 
-    if tree.match_rocks(&data.package)?.is_found() {
-        println!("Currently installed in {}", tree.root().display());
-    }
-
-    println!("Package name: {}", rockspec.package());
-    println!("Package version: {}", rockspec.version());
-    println!();
-
-    println!(
-        "Summary: {}",
-        rockspec
-            .description()
-            .summary
-            .as_ref()
-            .unwrap_or(&"None".to_string())
-    );
-    println!(
-        "Description: {}",
-        rockspec
+    let info = PackageInfo {
+        name: rockspec.package().to_string(),
+        version: rockspec.version().to_string(),
+        summary: rockspec.description().summary.clone(),
+        description: rockspec
             .description()
             .detailed
-            .as_ref()
-            .unwrap_or(&"None".to_string())
-            .trim()
+            .as_deref()
+            .map(str::trim)
+            .map(ToString::to_string),
+        license: rockspec.description().license.clone(),
+        maintainer: rockspec.description().maintainer.clone(),
+        installed_in: tree
+            .match_rocks(&data.package)?
+            .is_found()
+            .then(|| tree.root().display().to_string()),
+        lua: (!rockspec.lua().is_any()).then(|| rockspec.lua().to_string()),
+        dependencies,
+        build_dependencies: sorted(rockspec.build_dependencies().current_platform()),
+        test_dependencies: sorted(rockspec.test_dependencies().current_platform()),
+    };
+
+    print_text(&info)
+}
+
+fn sorted(dependencies: &[lua_dependency::Spec]) -> Vec<String> {
+    let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
+    dependencies.sort();
+    dependencies
+}
+
+fn print_text(info: &PackageInfo) -> Result<()> {
+    if let Some(installed_in) = &info.installed_in {
+        println!("Currently installed in {installed_in}");
+    }
+
+    println!("Package name: {}", info.name);
+    println!("Package version: {}", info.version);
+    println!();
+
+    println!("Summary: {}", info.summary.as_deref().unwrap_or("None"));
+    println!(
+        "Description: {}",
+        info.description.as_deref().unwrap_or("None")
     );
     println!(
         "License: {}",
-        rockspec
-            .description()
-            .license
-            .as_ref()
-            .unwrap_or(&"Unknown (all rights reserved by the author)".to_string())
+        info.license
+            .as_deref()
+            .unwrap_or("Unknown (all rights reserved by the author)")
     );
     println!(
         "Maintainer: {}",
-        rockspec
-            .description()
-            .maintainer
-            .as_ref()
-            .unwrap_or(&"Unspecified".to_string())
+        info.maintainer.as_deref().unwrap_or("Unspecified")
     );
 
+    print_dependencies("Dependencies", &info.dependencies, info.lua.as_deref())?;
+    print_section("Build dependencies", &info.build_dependencies);
+    print_section("Test dependencies", &info.test_dependencies);
+
     Ok(())
+}
+
+fn print_dependencies(
+    label: &str,
+    dependencies: &[resolve::Dependency],
+    lua: Option<&str>,
+) -> Result<()> {
+    let formatting = TreeFormatting::dir_tree(FormatCharacters::box_chars());
+
+    println!();
+    if dependencies.is_empty() && lua.is_none() {
+        println!("{label}: none");
+        return Ok(());
+    }
+
+    println!("{label}:");
+    for dependency in dependencies {
+        print_tree(&tree_node(dependency), &formatting)?;
+    }
+    if let Some(lua) = lua {
+        print_tree(&StringTreeNode::new(format!("lua {lua}")), &formatting)?;
+    }
+
+    Ok(())
+}
+
+fn print_tree(tree: &StringTreeNode, formatting: &TreeFormatting) -> Result<()> {
+    let rendered = tree.to_string_with_format(formatting).into_diagnostic()?;
+    for line in rendered.lines() {
+        println!("  {line}");
+    }
+    Ok(())
+}
+
+fn print_section(label: &str, dependencies: &[String]) {
+    println!();
+    if dependencies.is_empty() {
+        println!("{label}: none");
+    } else {
+        println!("{label}:");
+        for dependency in dependencies {
+            println!("  {dependency}");
+        }
+    }
+}
+
+fn tree_node(dependency: &resolve::Dependency) -> StringTreeNode {
+    let mut node = StringTreeNode::new(format!("{} {}", dependency.name, dependency.version));
+    for child in &dependency.dependencies {
+        node.push_node(tree_node(child));
+    }
+    node
 }
