@@ -55,7 +55,7 @@ jobs:
         uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7
         with:
           neovim: true
-          version: v0.11.4
+          version: v0.13.0
 
       - name: Install Build+Test dependencies
         run: |
