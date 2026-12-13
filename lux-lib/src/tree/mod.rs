@@ -9,7 +9,6 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -260,24 +259,16 @@ impl Tree {
 }
 
 fn link_binaries(src: &Path, dest: &Path) -> Result<(), Error> {
-    link_binaries_inner(src, dest, true)
-}
-
-fn link_binaries_inner(src: &Path, dest: &Path, top_level: bool) -> Result<(), Error> {
     if !src.is_dir() {
         return Ok(());
     }
 
     for entry in fs::sync::read_dir(src)? {
         let entry = entry?;
-        if top_level && entry.file_name() == OsStr::new("unwrapped") {
-            continue;
-        }
-
         let path = entry.path();
         let target = dest.join(entry.file_name());
         if entry.file_type().map_err(Error::Io)?.is_dir() {
-            link_binaries_inner(&path, &target, false)?;
+            link_binaries(&path, &target)?;
         } else {
             fs::sync::link_file(&path, &target)?;
         }
