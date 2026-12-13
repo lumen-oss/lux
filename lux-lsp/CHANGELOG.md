@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.55.7](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.6...lux-lsp-v0.55.7) `lux-lsp` - 2026-12-13
+
+### Other
+- updated the following local packages: lux-lib
+
 ## [0.55.6](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.5...lux-lsp-v0.55.6) `lux-lsp` - 2026-12-11
 
 ### Other
