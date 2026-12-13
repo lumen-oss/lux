@@ -126,17 +126,20 @@ impl Provider {
 
     async fn search(
         &self,
-        package_req: &package::Req,
+        package_req: Option<&package::Req>,
     ) -> Result<Vec<(package::Name, Vec<package::Version>)>, search::Error> {
+        let name_matches = |name: &package::Name| {
+            package_req.is_none_or(|req| name.to_string().contains(&req.name().to_string()))
+        };
+        let version_req = package_req.map(|req| req.version_req());
+
         match self {
             Self::Local(packages) => Ok(packages
                 .iter()
                 .filter_map(|package| {
                     let name = package.remote.spec.name();
-                    if name.to_string().contains(&package_req.name().to_string())
-                        && package_req
-                            .version_req()
-                            .matches(package.remote.spec.version())
+                    if name_matches(name)
+                        && version_req.is_none_or(|req| req.matches(package.remote.spec.version()))
                     {
                         Some((name.clone(), vec![package.remote.spec.version().clone()]))
                     } else {
@@ -151,7 +154,7 @@ impl Provider {
                 .flat_map(|lock| lock.rocks().values())
                 .filter_map(|package| {
                     let name = package.name();
-                    if name.to_string().contains(&package_req.name().to_string()) {
+                    if name_matches(name) {
                         Some((name.clone(), vec![package.version().clone()]))
                     } else {
                         None
@@ -165,12 +168,14 @@ impl Provider {
                 .repository
                 .iter()
                 .filter_map(|(name, elements)| {
-                    if name.to_string().contains(&package_req.name().to_string()) {
+                    if name_matches(name) {
                         Some((
                             name.clone(),
                             elements
                                 .keys()
-                                .filter(|version| package_req.version_req().matches(version))
+                                .filter(|version| {
+                                    version_req.is_none_or(|req| req.matches(version))
+                                })
                                 .sorted_by(|a, b| Ord::cmp(b, a))
                                 .cloned()
                                 .collect_vec(),
