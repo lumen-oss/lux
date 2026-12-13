@@ -11,6 +11,10 @@ pub struct Info {
     package: package::Req,
 }
 
+pub(crate) async fn show(package: package::Req, config: Config) -> Result<()> {
+    info(Info { package }, config).await
+}
+
 pub async fn info(data: Info, config: Config) -> Result<()> {
     let tree = current_workspace_or_user_tree(&config)?;
 
