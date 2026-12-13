@@ -7,15 +7,19 @@ use lux_lib::{
     tree::InstallTree,
 };
 use miette::{IntoDiagnostic, Result};
+use serde::Serialize;
 use text_trees::{FormatCharacters, StringTreeNode, TreeFormatting};
 
-use crate::workspace::current_workspace_or_user_tree;
+use crate::{args::OutputFormat, workspace::current_workspace_or_user_tree};
 
 #[derive(Args)]
 pub struct Info {
     package: package::Req,
+    #[arg(long, default_value = "text", value_enum, ignore_case = true)]
+    output_format: OutputFormat,
 }
 
+#[derive(Serialize)]
 struct PackageInfo {
     name: String,
     version: String,
@@ -23,7 +27,9 @@ struct PackageInfo {
     description: Option<String>,
     license: Option<String>,
     maintainer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     installed_in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     lua: Option<String>,
     dependencies: Vec<resolve::Dependency>,
     build_dependencies: Vec<String>,
@@ -60,7 +66,12 @@ pub async fn info(data: Info, config: Config) -> Result<()> {
         test_dependencies: sorted(rockspec.test_dependencies().current_platform()),
     };
 
-    print_text(&info)
+    match data.output_format {
+        OutputFormat::Json => println!("{}", serde_json::to_string(&info).into_diagnostic()?),
+        OutputFormat::Text => print_text(&info)?,
+    }
+
+    Ok(())
 }
 
 fn sorted(dependencies: &[lua_dependency::Spec]) -> Vec<String> {
