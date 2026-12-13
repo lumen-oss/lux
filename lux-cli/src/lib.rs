@@ -301,7 +301,6 @@ pub enum Commands {
     /// will be installed.
     Exec(Exec),
     /// Query the luarocks servers.
-    #[command(arg_required_else_help = true)]
     Search(Search),
     /// Run the test suite in the current project directory.{n}
     /// Lux supports the following test backends, specified by the `[test]` table in the lux.toml:{n}
