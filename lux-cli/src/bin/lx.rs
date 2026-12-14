@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
         .config()?
         .dev(Some(cli.dev))
         .extra_servers(cli.extra_servers)
-        .generate_luarc(Some(!cli.no_luarc))
+        .generate_luarc(cli.no_luarc.then_some(false))
         .wrap_bin_scripts(Some(!cli.no_wrap_bin))
         .lua_dir(cli.lua_dir)
         .lua_version(lua_version)
