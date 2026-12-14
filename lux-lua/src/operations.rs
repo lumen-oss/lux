@@ -492,6 +492,38 @@ type = "builtin"
     }
 
     #[test]
+    fn regression_lua_errors_crash_at_rust_boundary() {
+        let (_project, lua) = create_fake_project();
+        lua.load(
+            r#"
+            local sync_ok, sync_err = pcall(function()
+                lux.config.builder():lua_version("not-a-version")
+            end)
+            assert(not sync_ok)
+            local sync_msg = tostring(sync_err)
+            assert(type(sync_msg) == "string" and #sync_msg > 0)
+
+            local async_ok, async_err
+            local co = coroutine.create(function()
+                async_ok, async_err = pcall(function()
+                    local workspace = lux.workspace.new(project_location)
+                    return lux.operations.update(workspace, { "!!invalid" }, lux.config.default())
+                end)
+            end)
+            while coroutine.status(co) ~= "dead" do
+                local resumed, err = coroutine.resume(co)
+                assert(resumed, err)
+            end
+            assert(async_ok == false)
+            local async_msg = tostring(async_err)
+            assert(type(async_msg) == "string" and #async_msg > 0)
+            "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
+    #[test]
     fn test_package_install_spec_from_string() {
         let lua = Lua::new();
         let value = lua.to_value("say >= 1.3").unwrap();

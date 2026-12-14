@@ -71,3 +71,6 @@ inherits = "release"
 debug = true
 lto = "thin"
 codegen-units = 16
+
+[patch.crates-io]
+mlua = { git = "https://github.com/lumen-oss/mlua", branch = "lux-luajit-unwind" }

@@ -4086,10 +4086,10 @@ dependencies = [
 [[package]]
 name = "mlua"
 version = "0.11.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccd36acfa49ce6ee56d1307a061dd302c564eee757e6e4cd67eb4f7204846fab"
+source = "git+https://github.com/lumen-oss/mlua?branch=lux-luajit-unwind#0a1eda0ce6758f07cc0a032a8117f1c7cb79145a"
 dependencies = [
  "bstr",
+ "cc",
  "either",
  "erased-serde",
  "futures-util",
@@ -4136,8 +4136,7 @@ dependencies = [
 [[package]]
 name = "mlua-sys"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f1c3a7fc7580227ece249fd90aa2fa3b39eb2b49d3aec5e103b3e85f2c3dfc8"
+source = "git+https://github.com/lumen-oss/mlua?branch=lux-luajit-unwind#0a1eda0ce6758f07cc0a032a8117f1c7cb79145a"
 dependencies = [
  "cc",
  "cfg-if",
@@ -4150,8 +4149,7 @@ dependencies = [
 [[package]]
 name = "mlua_derive"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465bddde514c4eb3b50b543250e97c1d4b284fa3ef7dc0ba2992c77545dbceb2"
+source = "git+https://github.com/lumen-oss/mlua?branch=lux-luajit-unwind#0a1eda0ce6758f07cc0a032a8117f1c7cb79145a"
 dependencies = [
  "itertools 0.14.0",
  "once_cell",
