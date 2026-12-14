@@ -69,6 +69,10 @@ impl CustomRockLayout for NvimLayout {
         }
         Ok(())
     }
+
+    fn layout_dependencies(&self) -> bool {
+        true
+    }
 }
 
 /// A [`CustomRockLayout`] for [Rojo](https://rojo.space/).
