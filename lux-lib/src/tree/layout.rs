@@ -2,22 +2,27 @@ use crate::lockfile::locked_package;
 use crate::{
     fs,
     lockfile::OptState,
-    tree::{InstallTree, Tree},
+    tree::{EntryType, InstallTree, Tree},
 };
 use std::path::{Path, PathBuf};
 
 /// A custom layout for installed packages, applied in addition to the standard tree layout.
 pub trait CustomRockLayout: std::fmt::Debug + Send + Sync {
     /// Arrange the package's files where external tools expect them.
-    fn apply_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()>;
+    fn apply_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        entry_type: EntryType,
+    ) -> fs::Result<()>;
 
     /// Remove the files arranged by [`Self::apply_layout`].
-    fn remove_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()>;
-
-    /// Whether the layout applies to dependency packages, not just entrypoints.
-    fn layout_dependencies(&self) -> bool {
-        false
-    }
+    fn remove_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        entry_type: EntryType,
+    ) -> fs::Result<()>;
 }
 
 /// A [`CustomRockLayout`] for Neovim plugins. Packages are exposed under `<tree>/site/pack/lux/{start,opt}/<package>`
@@ -35,10 +40,72 @@ impl NvimLayout {
             .join(subdir)
             .join(package.name().to_string())
     }
+
+    fn link_entry(source: &Path, target: &Path) -> fs::Result<()> {
+        if source.is_dir() {
+            fs::sync::link_dir(source, target)
+        } else {
+            fs::sync::link_file(source, target)
+        }
+    }
+
+    fn link_after_dir(source: &Path, target: &Path) -> fs::Result<()> {
+        let entries = fs::sync::read_dir(source)?
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .map(|entry| entry.file_name().to_string_lossy() != "plugin")
+                    .unwrap_or_default()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if !entries.is_empty() {
+            fs::sync::create_dir_all(target)?;
+        }
+
+        entries
+            .iter()
+            .try_for_each(|entry| Self::link_entry(&entry.path(), &target.join(entry.file_name())))
+    }
+
+    // Because there can be multiple transitive dependencies, directories like `plugin/` and
+    // `after/plugin/` must be ignored - the rest of the plugin's files are fine though.
+    fn link_dependency_entry(source: &Path, target: &Path) -> fs::Result<()> {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+
+        match name {
+            "plugin" => Ok(()),
+            "after" if source.is_dir() => Self::link_after_dir(source, target),
+            _ => Self::link_entry(source, target),
+        }
+    }
+
+    fn link_etc(etc: &Path, custom_dir: &Path, entry_type: EntryType) -> fs::Result<()> {
+        if !etc.is_dir() {
+            return Ok(());
+        }
+
+        fs::sync::read_dir(etc)?.try_for_each(|entry| {
+            let entry = entry?;
+            let target = custom_dir.join(entry.file_name());
+            match entry_type {
+                EntryType::Entrypoint => Self::link_entry(&entry.path(), &target),
+                EntryType::DependencyOnly => Self::link_dependency_entry(&entry.path(), &target),
+            }
+        })
+    }
 }
 
 impl CustomRockLayout for NvimLayout {
-    fn apply_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()> {
+    fn apply_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        entry_type: EntryType,
+    ) -> fs::Result<()> {
         let custom_dir = Self::target_for(tree, package);
         fs::sync::create_dir_all(&custom_dir)?;
 
@@ -46,22 +113,17 @@ impl CustomRockLayout for NvimLayout {
         fs::sync::link_dir(&layout.src, custom_dir.join("lua"))?;
         fs::sync::link_dir(&layout.lib, custom_dir.join("lib"))?;
 
-        if layout.etc.is_dir() {
-            for entry in fs::sync::read_dir(&layout.etc)? {
-                let entry = entry?;
-                let target = custom_dir.join(entry.file_name());
-                if entry.path().is_dir() {
-                    fs::sync::link_dir(entry.path(), &target)?;
-                } else {
-                    fs::sync::link_file(entry.path(), &target)?;
-                }
-            }
-        }
+        Self::link_etc(&layout.etc, &custom_dir, entry_type)?;
 
         Ok(())
     }
 
-    fn remove_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()> {
+    fn remove_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        _entry_type: EntryType,
+    ) -> fs::Result<()> {
         let target = Self::target_for(tree, package);
         if target.is_dir() {
             // SAFETY: does not follow symlinks, only removes them
@@ -104,7 +166,12 @@ impl RojoLayout {
 }
 
 impl CustomRockLayout for RojoLayout {
-    fn apply_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()> {
+    fn apply_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        _entry_type: EntryType,
+    ) -> fs::Result<()> {
         if !tree.version().is_luau() {
             return Ok(());
         }
@@ -157,7 +224,12 @@ impl CustomRockLayout for RojoLayout {
         Ok(())
     }
 
-    fn remove_layout(&self, tree: &Tree, package: &locked_package::Spec) -> fs::Result<()> {
+    fn remove_layout(
+        &self,
+        tree: &Tree,
+        package: &locked_package::Spec,
+        _entry_type: EntryType,
+    ) -> fs::Result<()> {
         if !tree.version().is_luau() {
             return Ok(());
         }
@@ -173,10 +245,6 @@ impl CustomRockLayout for RojoLayout {
         }
 
         Ok(())
-    }
-
-    fn layout_dependencies(&self) -> bool {
-        true
     }
 }
 
@@ -268,17 +336,33 @@ mod tests {
     }
 
     #[test]
-    fn nvim_layout_skips_dependencies() {
+    fn nvim_layout_links_dependencies_without_startup_scripts() {
         let (_temp, tree_path, tree) = sample_tree();
         let package = sample_package();
 
         tree.prepare(&package.spec).unwrap();
+
+        let etc = tree.layout_for(&package.spec).etc;
+        std::fs::create_dir_all(etc.join("plugin")).unwrap();
+        std::fs::write(etc.join("plugin/foo.vim"), "lua _G.foo = 1\n").unwrap();
+        std::fs::create_dir_all(etc.join("ftplugin")).unwrap();
+        std::fs::write(etc.join("ftplugin/foo.lua"), "vim.b.foo = 1\n").unwrap();
+        std::fs::create_dir_all(etc.join("after/plugin")).unwrap();
+        std::fs::write(etc.join("after/plugin/foo.lua"), "vim.g.foo = 1\n").unwrap();
+        std::fs::create_dir_all(etc.join("after/ftplugin")).unwrap();
+        std::fs::write(etc.join("after/ftplugin/foo.lua"), "vim.b.foo = 1\n").unwrap();
+
         tree.finalize(&package, EntryType::DependencyOnly).unwrap();
 
         let custom_dir = tree_path
             .join("5.1/site/pack/lux/start")
             .join(package.name().to_string());
-        assert!(!custom_dir.exists());
+        assert!(custom_dir.join("lua").symlink_metadata().is_ok());
+        assert!(custom_dir.join("lib").symlink_metadata().is_ok());
+        assert!(custom_dir.join("ftplugin").symlink_metadata().is_ok());
+        assert!(custom_dir.join("plugin").symlink_metadata().is_err());
+        assert!(custom_dir.join("after/ftplugin").symlink_metadata().is_ok());
+        assert!(custom_dir.join("after/plugin").symlink_metadata().is_err());
     }
 
     #[test]
