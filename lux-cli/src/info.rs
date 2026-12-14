@@ -37,7 +37,14 @@ struct PackageInfo {
 }
 
 pub(crate) async fn show(package: package::Req, config: Config) -> Result<()> {
-    info(Info { package }, config).await
+    info(
+        Info {
+            package,
+            output_format: OutputFormat::Text,
+        },
+        config,
+    )
+    .await
 }
 
 pub async fn info(data: Info, config: Config) -> Result<()> {
