@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.0](https://github.com/lumen-oss/lux/compare/lux-lib-v0.78.2...lux-lib-v0.79.0) `lux-lib` - 2026-12-14
+
+### Fixed
+- *(layout/nvim)* [**breaking**] create layouts for transitive dependencies but exclude `plugin/`
+
 ## [0.78.2](https://github.com/lumen-oss/lux/compare/lux-lib-v0.78.1...lux-lib-v0.78.2) `lux-lib` - 2026-12-14
 
 ### Added
