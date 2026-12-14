@@ -32,10 +32,10 @@ workspace-members = ["lux-definitions", "lux-lua", "kalua"]
 # NOTE: We have to exclude crates that can have mutually exclusive feature sets
 # (vendored | non-vendored, Lua version, ...)
 third-party = [
-  { name = "git2" },      # vendored/non-vendored libgit2
-  { name = "mlua" },      # vendored/non-vendored, conflicing lua features
-  { name = "openssl" },   # vendored/non-vendored
-  { name = "reqwest" },   # vendored/non-vendored TLS
-  { name = "hyper-tls" }, # vendored/non-vendored TLS
-  { name = "miette" },    # fancy feature should only be enabled for CLI
+  { name = "git2" },                                                                          # vendored/non-vendored libgit2
+  { name = "mlua", git = "https://github.com/lumen-oss/mlua", branch = "lux-luajit-unwind" }, # vendored/non-vendored, conflicing lua features
+  { name = "openssl" },                                                                       # vendored/non-vendored
+  { name = "reqwest" },                                                                       # vendored/non-vendored TLS
+  { name = "hyper-tls" },                                                                     # vendored/non-vendored TLS
+  { name = "miette" },                                                                        # fancy feature should only be enabled for CLI
 ]
