@@ -305,9 +305,7 @@ impl InstallTree for Tree {
         link_binaries(&self.layout_for(&package.spec).bin, &self.bin())?;
 
         if let Some(custom_layout) = &self.entrypoint_layout {
-            if entry_type.is_entrypoint() || custom_layout.layout_dependencies() {
-                custom_layout.apply_layout(self, &package.spec)?;
-            }
+            custom_layout.apply_layout(self, &package.spec, entry_type)?;
         }
 
         Ok(())
@@ -315,9 +313,7 @@ impl InstallTree for Tree {
 
     fn cleanup(&self, package: &LockedPackage, entry_type: EntryType) -> Result<(), Error> {
         if let Some(layout) = &self.entrypoint_layout {
-            if entry_type.is_entrypoint() || layout.layout_dependencies() {
-                layout.remove_layout(self, &package.spec)?;
-            }
+            layout.remove_layout(self, &package.spec, entry_type)?;
         }
 
         let layout = self.layout_for(&package.spec);
