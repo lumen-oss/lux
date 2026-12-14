@@ -13,12 +13,12 @@ use tar::Archive;
 
 use crate::{gpgme_enabled, DynError};
 
-const VERSION: &str = "1.61";
-const SRI: &str = "sha256-eoVBPyvDVPT4qoMrcYrxIuSJZeng65AS7mWcE8Y4XJM=";
+const VERSION: &str = "1.62";
+const SRI: &str = "sha256-2DNmqLGO15/NgiW/VxG/cJHt3kByi2pJC4rQp8AS79c=";
 const ASSUAN_VERSION: &str = "2.5.7";
 const ASSUAN_SRI: &str = "sha256-AQMIH/wng4ouUEeRU8oQXoc9PWXYqVkygunJTH5q+3Y=";
-const GPGME_VERSION: &str = "1.24.3";
-const GPGME_SRI: &str = "sha256-v8F/W9GxeMhkn92RiVbSdwgPM98Aai3ECs3s3OaMUN0=";
+const GPGME_VERSION: &str = "1.24.4";
+const GPGME_SRI: &str = "sha256-Ac3xuUqAoaPTeroXISgbAc64++nHXZjnu4GHocvwskw=";
 const MIRRORS: &[&str] = &[
     "https://mirrors.dotsrc.org/gcrypt",
     "https://gnupg.org/ftp/gcrypt",
