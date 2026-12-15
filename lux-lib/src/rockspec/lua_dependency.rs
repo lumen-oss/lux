@@ -134,18 +134,6 @@ impl rockspec::platform::PartialOverride for Vec<Spec> {
     }
 }
 
-impl rockspec::platform::Overridable for Vec<Spec> {
-    type Err = Infallible;
-
-    fn on_nil<T>() -> Result<super::PerPlatform<T>, <Self as rockspec::platform::Overridable>::Err>
-    where
-        T: rockspec::platform::Overridable,
-        T: Default,
-    {
-        Ok(rockspec::PerPlatform::default())
-    }
-}
-
 impl<'de> Deserialize<'de> for Spec {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

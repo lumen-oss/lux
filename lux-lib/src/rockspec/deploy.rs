@@ -3,8 +3,6 @@ use std::convert::Infallible;
 
 use serde::Deserialize;
 
-use super::PerPlatform;
-
 /// An undocumented part of the rockspec format.
 ///
 /// Specifies additional install options
@@ -34,18 +32,6 @@ impl platform::PartialOverride for Spec {
         Ok(Self {
             wrap_bin_scripts: override_spec.wrap_bin_scripts,
         })
-    }
-}
-
-impl platform::Overridable for Spec {
-    type Err = Infallible;
-
-    fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-    where
-        T: platform::Overridable,
-        T: Default,
-    {
-        Ok(PerPlatform::default())
     }
 }
 

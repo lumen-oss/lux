@@ -6,11 +6,11 @@ use ssri::Integrity;
 
 use crate::hash::HasIntegrity;
 use crate::package;
-use crate::package::{BuildDependencies, Dependencies};
 use crate::rockspec::{self, display::AsLuaKV, Rockspec};
 
 use super::partial::{Partial, RunSpec};
-use super::{build_spec_with_autodetected_modules, validate_generated_lua, Error};
+use super::render;
+use super::Error;
 
 /// The `lux.toml` file, after being properly deserialized.
 /// This struct may be used to build a local version of a project.
@@ -138,84 +138,28 @@ version = "{}""#,
 
         let mut template = Vec::new();
 
-        if self.description != rockspec::description::Spec::default() {
-            template.push(self.description.display_lua());
+        if let Some(description) = render::description(&self.description) {
+            template.push(description);
         }
-
-        if self.supported_platforms != rockspec::platform::Support::default() {
-            template.push(self.supported_platforms.display_lua());
+        if let Some(supported_platforms) = render::supported_platforms(&self.supported_platforms) {
+            template.push(supported_platforms);
         }
-
-        {
-            let mut dependencies = self.internal.dependencies.clone().unwrap_or_default();
-            if !self.lua.is_luau() {
-                dependencies.insert(
-                    0,
-                    package::Req {
-                        name: "lua".into(),
-                        version_req: self.lua.clone(),
-                    }
-                    .into(),
-                );
-            }
-            template.push(Dependencies(&dependencies).display_lua());
+        template.push(render::dependencies(&self.internal, &self.lua));
+        if let Some(build_dependencies) = render::build_dependencies(&self.internal) {
+            template.push(build_dependencies);
         }
-
-        let mut build_dependencies = self
-            .internal
-            .build_dependencies
-            .as_ref()
-            .cloned()
-            .unwrap_or_default();
-
-        let build_backend_dependency = self
-            .internal
-            .build
-            .build_type
-            .as_ref()
-            .and_then(|build_type| build_type.luarocks_build_backend());
-
-        if let Some(build_backend_dependency) = build_backend_dependency {
-            build_dependencies.push(build_backend_dependency);
+        if let Some(external_dependencies) = render::external_dependencies(&self.internal) {
+            template.push(external_dependencies);
         }
-
-        if !build_dependencies.is_empty() {
-            template.push(BuildDependencies(&build_dependencies).display_lua());
-        }
-
-        match self.internal.external_dependencies {
-            Some(ref external_dependencies) if !external_dependencies.is_empty() => {
-                template.push(
-                    rockspec::external_dependency::Dependencies(external_dependencies)
-                        .display_lua(),
-                );
-            }
-            _ => {}
-        }
-
         if let Some(source) = source {
             template.push(source);
         }
+        template.push(render::build(&self.internal, &self.internal.lux_toml_dir));
 
-        template.push(
-            build_spec_with_autodetected_modules(&self.internal.build, &self.internal.lux_toml_dir)
-                .display_lua(),
-        );
-
-        let unformatted_code = std::iter::once(starter)
-            .chain(template.into_iter().map(|kv| kv.to_string()))
-            .join("\n\n");
-        let result = match stylua_lib::format_code(
-            &unformatted_code,
-            stylua_lib::Config::default(),
-            None,
-            stylua_lib::OutputVerification::Full,
-        ) {
-            Ok(formatted_code) => formatted_code,
-            Err(_) => unformatted_code,
-        };
-        validate_generated_lua(&result)?;
-        Ok(result)
+        let assembled = render::assemble_rockspec(starter, template);
+        let formatted = render::format_lua(&assembled);
+        render::validate_generated_lua(&formatted)?;
+        Ok(formatted)
     }
 }
 
