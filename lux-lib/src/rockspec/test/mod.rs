@@ -14,7 +14,6 @@ use crate::lua;
 use crate::{
     config::{self, Config},
     project::Project,
-    rockspec::Rockspec,
 };
 
 #[cfg(target_family = "unix")]
@@ -53,18 +52,39 @@ pub enum Spec {
 }
 
 impl Spec {
-    pub(crate) fn test_dependencies(&self, project: &Project) -> Vec<package::Req> {
-        self.to_validated(project)
+    pub(crate) fn test_dependencies(
+        &self,
+        project: &Project,
+        test_dependencies: &[super::lua_dependency::Spec],
+    ) -> Vec<package::Req> {
+        self.to_validated(project, test_dependencies)
             .ok()
             .iter()
             .flat_map(|spec| spec.test_dependencies())
             .collect_vec()
     }
 
-    pub(crate) fn to_validated(&self, project: &Project) -> Result<internal::Validated, Error> {
+    pub(crate) fn implicit_test_dependencies(
+        &self,
+        project: &Project,
+        test_dependencies: &[super::lua_dependency::Spec],
+    ) -> Vec<package::Req> {
+        self.test_dependencies(project, test_dependencies)
+            .into_iter()
+            .filter(|dependency| {
+                !test_dependencies
+                    .iter()
+                    .any(|explicit| explicit.name() == dependency.name())
+            })
+            .collect()
+    }
+
+    pub(crate) fn to_validated(
+        &self,
+        project: &Project,
+        test_dependencies: &[super::lua_dependency::Spec],
+    ) -> Result<internal::Validated, Error> {
         let project_root = project.root();
-        let toml = project.toml().into_local()?;
-        let test_dependencies = toml.test_dependencies().current_platform();
         let busted_dependency = test_dependencies
             .iter()
             .find(|dep| dep.name().to_string() == "busted");

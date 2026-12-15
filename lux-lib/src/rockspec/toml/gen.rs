@@ -47,6 +47,42 @@ pub(crate) struct RockSourceTemplate {
     branch: Option<String>,
 }
 
+impl rockspec::platform::PartialOverride for RockSourceTemplate {
+    type Err = std::convert::Infallible;
+
+    fn apply_overrides(&self, override_template: &Self) -> Result<Self, Self::Err> {
+        let (tag, branch) = match (&override_template.tag, &override_template.branch) {
+            (Some(tag), _) => (Some(tag.clone()), None),
+            (_, Some(branch)) => (None, Some(branch.clone())),
+            (None, None) => (self.tag.clone(), self.branch.clone()),
+        };
+        Ok(Self {
+            url: override_template
+                .url
+                .as_ref()
+                .or(self.url.as_ref())
+                .cloned(),
+            dev: override_template
+                .dev
+                .as_ref()
+                .or(self.dev.as_ref())
+                .cloned(),
+            file: override_template
+                .file
+                .as_ref()
+                .or(self.file.as_ref())
+                .cloned(),
+            dir: override_template
+                .dir
+                .as_ref()
+                .or(self.dir.as_ref())
+                .cloned(),
+            tag,
+            branch,
+        })
+    }
+}
+
 #[derive(Debug, Error, Diagnostic)]
 pub enum GenerateSourceError {
     #[error(
@@ -308,6 +344,45 @@ fn find_commit_id(repo: &Repository, tag_or_commit_oid: git2::Oid) -> Option<git
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rockspec::platform::PartialOverride;
+
+    #[test]
+    fn source_template_overrides_inherit_fields_and_clear_opposite_git_ref() {
+        let base = RockSourceTemplate {
+            url: Some("base-url".into()),
+            dev: Some("base-dev".into()),
+            file: Some("base-file".into()),
+            dir: Some("base-dir".into()),
+            tag: Some("base-tag".into()),
+            branch: Some("base-branch".into()),
+        };
+
+        let with_branch = base
+            .apply_overrides(&RockSourceTemplate {
+                branch: Some("override-branch".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(with_branch.url, base.url);
+        assert_eq!(with_branch.dev, base.dev);
+        assert_eq!(with_branch.file, base.file);
+        assert_eq!(with_branch.dir, base.dir);
+        assert_eq!(with_branch.tag, None);
+        assert_eq!(with_branch.branch, Some("override-branch".into()));
+
+        let with_tag = base
+            .apply_overrides(&RockSourceTemplate {
+                tag: Some("override-tag".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(with_tag.url, base.url);
+        assert_eq!(with_tag.dev, base.dev);
+        assert_eq!(with_tag.file, base.file);
+        assert_eq!(with_tag.dir, base.dir);
+        assert_eq!(with_tag.tag, Some("override-tag".into()));
+        assert_eq!(with_tag.branch, None);
+    }
 
     #[test]
     fn explicit_version_uses_requested_specrev() {

@@ -12,11 +12,11 @@ use crate::{
     build,
     config::Config,
     drivers::{InstallPackages, InstallPackagesError},
-    lockfile::LockedPackageLockType,
     operations::install,
     operations::{self, gen_luarc, gen_luaurc, install_project},
     package::db::PackageDB,
-    rockspec::{self, Rockspec},
+    pipeline::resolve,
+    rockspec::{self, platform, Rockspec},
     tree::{self, EntryType, InstallTree},
     workspace::{self, TreeError, Workspace},
 };
@@ -56,6 +56,7 @@ impl TargetSet {
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[non_exhaustive]
 pub enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -87,6 +88,9 @@ pub enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Frozen(Box<frozen::Error>),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Resolve(#[from] resolve::Error),
 }
 
 impl From<InstallPackagesError> for Error {
@@ -155,10 +159,12 @@ async fn sync_open(args: &Sync<'_>) -> Result<SyncReport, Error> {
     let tree = workspace.tree(config)?;
     let build_tree = tree.build_tree(config)?;
 
+    let active_platform = platform::Identifier::default();
     let regular = gather_dependencies(
         workspace,
         DependencyKind::Regular,
         &workspace.member_names()?,
+        &active_platform,
     )?
     .into_iter()
     .filter(|spec| !tree.match_rocks(&spec.package).is_ok_and(|m| m.is_found()))
@@ -168,10 +174,35 @@ async fn sync_open(args: &Sync<'_>) -> Result<SyncReport, Error> {
     })
     .collect::<Vec<_>>();
 
-    let build = gather_dependencies(workspace, DependencyKind::Build, &workspace.member_names()?)?
+    let build = gather_dependencies(
+        workspace,
+        DependencyKind::Build,
+        &workspace.member_names()?,
+        &active_platform,
+    )?
+    .into_iter()
+    .filter(|spec| {
+        !build_tree
+            .match_rocks(&spec.package)
+            .is_ok_and(|m| m.is_found())
+    })
+    .map(|spec| install::Spec {
+        build_behaviour: build::Behaviour::Force,
+        ..spec
+    })
+    .collect::<Vec<_>>();
+
+    let test_tree = tree.test_tree(config)?;
+    let test = if args.targets.test {
+        gather_dependencies(
+            workspace,
+            DependencyKind::Test,
+            &args.targets.members,
+            &active_platform,
+        )?
         .into_iter()
         .filter(|spec| {
-            !build_tree
+            !test_tree
                 .match_rocks(&spec.package)
                 .is_ok_and(|m| m.is_found())
         })
@@ -179,22 +210,7 @@ async fn sync_open(args: &Sync<'_>) -> Result<SyncReport, Error> {
             build_behaviour: build::Behaviour::Force,
             ..spec
         })
-        .collect::<Vec<_>>();
-
-    let test_tree = tree.test_tree(config)?;
-    let test = if args.targets.test {
-        gather_dependencies(workspace, DependencyKind::Test, &args.targets.members)?
-            .into_iter()
-            .filter(|spec| {
-                !test_tree
-                    .match_rocks(&spec.package)
-                    .is_ok_and(|m| m.is_found())
-            })
-            .map(|spec| install::Spec {
-                build_behaviour: build::Behaviour::Force,
-                ..spec
-            })
-            .collect::<Vec<_>>()
+        .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
@@ -204,7 +220,7 @@ async fn sync_open(args: &Sync<'_>) -> Result<SyncReport, Error> {
     let mut install = InstallPackages::new(config, &tree)
         .packages(regular)
         .build_packages(build)
-        .package_db(package_db);
+        .package_db(package_db.clone());
     if !test.is_empty() {
         install = install.test_packages(test);
     }
@@ -213,13 +229,16 @@ async fn sync_open(args: &Sync<'_>) -> Result<SyncReport, Error> {
 
     if !args.no_lock {
         let mut workspace_lockfile = workspace.lockfile()?.write_guard();
-        lockfile.commit(&mut workspace_lockfile);
-        if args.targets.test {
-            workspace_lockfile.sync(
-                test_tree.lockfile()?.local_pkg_lock(),
-                &LockedPackageLockType::Test,
-            );
-        }
+        workspace_lockfile
+            .write_platform_locks(
+                config,
+                workspace,
+                package_db,
+                &lockfile,
+                &test_tree,
+                &args.targets,
+            )
+            .await?;
     }
 
     if !args.only_deps {
@@ -269,10 +288,27 @@ pub(crate) enum DependencyKind {
     Test,
 }
 
+pub(crate) fn implicit_dependencies<R: Rockspec>(
+    rockspec: &R,
+    project: &crate::project::Project,
+    kind: DependencyKind,
+    platform: &platform::Identifier,
+) -> Vec<package::Req> {
+    match kind {
+        DependencyKind::Regular => Vec::new(),
+        DependencyKind::Build => rockspec.implicit_build_dependencies(platform),
+        DependencyKind::Test => rockspec
+            .test()
+            .get(platform)
+            .implicit_test_dependencies(project, rockspec.test_dependencies().get(platform)),
+    }
+}
+
 pub(crate) fn gather_dependencies(
     workspace: &Workspace,
     kind: DependencyKind,
     members: &NonEmpty<package::Name>,
+    platform: &platform::Identifier,
 ) -> Result<Vec<install::Spec>, Error> {
     let mut packages = Vec::new();
     for project in workspace.members() {
@@ -280,48 +316,36 @@ pub(crate) fn gather_dependencies(
             continue;
         }
         let toml = project.toml().into_local()?;
-        if let DependencyKind::Test = kind {
-            let explicit = toml.test_dependencies().current_platform();
-            for dependency in toml.test().current_platform().test_dependencies(project) {
-                if explicit.iter().any(|dep| dep.name() == dependency.name()) {
-                    continue;
-                }
-                packages.push(
+        let manifest_dependencies = match kind {
+            DependencyKind::Regular => toml.dependencies().get(platform),
+            DependencyKind::Build => toml.build_dependencies().get(platform),
+            DependencyKind::Test => toml.test_dependencies().get(platform),
+        };
+        let mut dependencies = manifest_dependencies
+            .iter()
+            .filter(|dependency| {
+                !matches!(kind, DependencyKind::Test)
+                    || !dependency.name().eq(&package::Name::new("lua".into()))
+            })
+            .map(|dependency| {
+                install::Spec::new(dependency.package_req().clone(), EntryType::Entrypoint)
+                    .build_behaviour(build::Behaviour::Ignore)
+                    .pin(*dependency.pin())
+                    .opt(*dependency.opt())
+                    .maybe_source(dependency.source().clone())
+                    .build()
+            })
+            .collect::<Vec<_>>();
+        dependencies.extend(
+            implicit_dependencies(&toml, project, kind, platform)
+                .into_iter()
+                .map(|dependency| {
                     install::Spec::new(dependency, EntryType::Entrypoint)
                         .build_behaviour(build::Behaviour::Ignore)
-                        .build(),
-                );
-            }
-            for dependency in explicit {
-                if dependency.name().eq(&package::Name::new("lua".into())) {
-                    continue;
-                }
-                packages.push(
-                    install::Spec::new(dependency.package_req().clone(), EntryType::Entrypoint)
-                        .build_behaviour(build::Behaviour::Ignore)
-                        .pin(*dependency.pin())
-                        .opt(*dependency.opt())
-                        .maybe_source(dependency.source.clone())
-                        .build(),
-                );
-            }
-        } else {
-            let dependencies = match kind {
-                DependencyKind::Regular => toml.dependencies().current_platform().clone(),
-                _ => toml.build_dependencies().current_platform().clone(),
-            };
-            for dependency in dependencies {
-                // From the perspective of a project, dependencies are entrypoints.
-                packages.push(
-                    install::Spec::new(dependency.package_req().clone(), EntryType::Entrypoint)
-                        .build_behaviour(build::Behaviour::Ignore)
-                        .pin(*dependency.pin())
-                        .opt(*dependency.opt())
-                        .maybe_source(dependency.source().clone())
-                        .build(),
-                );
-            }
-        }
+                        .build()
+                }),
+        );
+        packages.extend(dependencies);
     }
     Ok(packages)
 }

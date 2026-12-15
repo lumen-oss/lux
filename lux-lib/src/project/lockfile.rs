@@ -19,6 +19,8 @@ use crate::{
     rockspec::lua_dependency,
 };
 
+pub(crate) mod platform;
+
 /// A lockfile for a Lua project
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Lockfile<P: LockfilePermissions> {
@@ -33,6 +35,8 @@ pub struct Lockfile<P: LockfilePermissions> {
     test_dependencies: PackageLock,
     #[serde(default, skip_serializing_if = "PackageLock::is_empty")]
     build_dependencies: PackageLock,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platforms: Option<platform::Map>,
 }
 
 impl<P: LockfilePermissions> Lockfile<P> {
@@ -40,11 +44,7 @@ impl<P: LockfilePermissions> Lockfile<P> {
         &self,
         deps: &LockedPackageLockType,
     ) -> &BTreeMap<locked_package::ID, LockedPackage> {
-        match deps {
-            LockedPackageLockType::Regular => self.dependencies.rocks(),
-            LockedPackageLockType::Test => self.test_dependencies.rocks(),
-            LockedPackageLockType::Build => self.build_dependencies.rocks(),
-        }
+        self.local_pkg_lock(deps).rocks()
     }
 
     pub(crate) fn get(
@@ -52,11 +52,7 @@ impl<P: LockfilePermissions> Lockfile<P> {
         id: &locked_package::ID,
         deps: &LockedPackageLockType,
     ) -> Option<&LockedPackage> {
-        match deps {
-            LockedPackageLockType::Regular => self.dependencies.get(id),
-            LockedPackageLockType::Test => self.test_dependencies.get(id),
-            LockedPackageLockType::Build => self.build_dependencies.get(id),
-        }
+        self.local_pkg_lock(deps).get(id)
     }
 
     pub(crate) fn is_entrypoint(
@@ -64,11 +60,7 @@ impl<P: LockfilePermissions> Lockfile<P> {
         package: &locked_package::ID,
         deps: &LockedPackageLockType,
     ) -> bool {
-        match deps {
-            LockedPackageLockType::Regular => self.dependencies.is_entrypoint(package),
-            LockedPackageLockType::Test => self.test_dependencies.is_entrypoint(package),
-            LockedPackageLockType::Build => self.build_dependencies.is_entrypoint(package),
-        }
+        self.local_pkg_lock(deps).is_entrypoint(package)
     }
 
     pub(crate) fn package_sync_spec(
@@ -77,33 +69,8 @@ impl<P: LockfilePermissions> Lockfile<P> {
         deps: &LockedPackageLockType,
         strategy: &SyncStrategy<'_>,
     ) -> PackageSyncSpec {
-        match deps {
-            LockedPackageLockType::Regular => {
-                self.dependencies.package_sync_spec(packages, strategy)
-            }
-            LockedPackageLockType::Test => {
-                self.test_dependencies.package_sync_spec(packages, strategy)
-            }
-            LockedPackageLockType::Build => self
-                .build_dependencies
-                .package_sync_spec(packages, strategy),
-        }
-    }
-
-    pub(crate) fn local_pkg_lock(&self, deps: &LockedPackageLockType) -> &PackageLock {
-        match deps {
-            LockedPackageLockType::Regular => &self.dependencies,
-            LockedPackageLockType::Test => &self.test_dependencies,
-            LockedPackageLockType::Build => &self.build_dependencies,
-        }
-    }
-
-    pub(crate) fn local_pkg_locks(&self) -> Vec<PackageLock> {
-        vec![
-            self.dependencies.clone(),
-            self.test_dependencies.clone(),
-            self.build_dependencies.clone(),
-        ]
+        self.local_pkg_lock(deps)
+            .package_sync_spec(packages, strategy)
     }
 
     fn flush(&self) -> io::Result<()> {
@@ -129,6 +96,7 @@ impl Lockfile<ReadOnly> {
                     dependencies: PackageLock::default(),
                     test_dependencies: PackageLock::default(),
                     build_dependencies: PackageLock::default(),
+                    platforms: None,
                 };
                 let json_str = serde_json::to_string(&empty_lockfile).map_err(Error::WriteJson)?;
                 write!(file, "{json_str}").map_err(|source| fs::Error::Write {
@@ -160,6 +128,12 @@ remove the `lux.lock` and run `lx sync` to regenerate it.",
         )?;
 
         lockfile.filepath = filepath;
+        if let Some(map) = &mut lockfile.platforms {
+            map.0.retain(|_, sections| !sections.is_empty());
+            if map.0.is_empty() {
+                lockfile.platforms = None;
+            }
+        }
 
         Ok(lockfile)
     }
@@ -173,6 +147,7 @@ remove the `lux.lock` and run `lx sync` to regenerate it.",
             dependencies: self.dependencies,
             test_dependencies: self.test_dependencies,
             build_dependencies: self.build_dependencies,
+            platforms: self.platforms,
         }
     }
 
@@ -185,33 +160,19 @@ remove the `lux.lock` and run `lx sync` to regenerate it.",
 
 impl Lockfile<ReadWrite> {
     pub(crate) fn remove(&mut self, target: &LockedPackage, deps: &LockedPackageLockType) {
-        match deps {
-            LockedPackageLockType::Regular => self.dependencies.remove(target),
-            LockedPackageLockType::Test => self.test_dependencies.remove(target),
-            LockedPackageLockType::Build => self.build_dependencies.remove(target),
-        }
+        let mut lock = self.local_pkg_lock(deps).clone();
+        lock.remove(target);
+        self.write_active_section(deps, lock);
     }
 
     pub(crate) fn sync(&mut self, lock: &PackageLock, deps: &LockedPackageLockType) {
-        match deps {
-            LockedPackageLockType::Regular => {
-                self.dependencies = lock.clone();
-            }
-            LockedPackageLockType::Test => {
-                self.test_dependencies = lock.clone();
-            }
-            LockedPackageLockType::Build => {
-                self.build_dependencies = lock.clone();
-            }
-        }
+        self.write_active_section(deps, lock.clone());
     }
 
     pub(crate) fn merge(&mut self, lock: &PackageLock, deps: &LockedPackageLockType) {
-        match deps {
-            LockedPackageLockType::Regular => self.dependencies.merge(lock),
-            LockedPackageLockType::Test => self.test_dependencies.merge(lock),
-            LockedPackageLockType::Build => self.build_dependencies.merge(lock),
-        }
+        let mut active = self.local_pkg_lock(deps).clone();
+        active.merge(lock);
+        self.write_active_section(deps, active);
     }
 }
 
@@ -257,9 +218,8 @@ impl Drop for Guard {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn migrate_v1_workspace_lockfile() {

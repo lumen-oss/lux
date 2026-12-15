@@ -9,7 +9,7 @@ use crate::{
     hash::HasIntegrity,
     lockfile::{self, LockedPackage, OptState, PinnedState},
     lua,
-    rockspec::{LuaVersionCompatibility, Rockspec},
+    rockspec::{platform, LuaVersionCompatibility, Rockspec},
     tree::{EntryType, InstallTree},
 };
 
@@ -84,6 +84,7 @@ where
         build.source_spec,
         build.source,
         build.config,
+        &platform::Identifier::default(),
     ))
     .await?;
 

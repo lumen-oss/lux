@@ -81,17 +81,38 @@ lib.extendMkDerivation {
       then "${src}/${rootSubdir}lux.lock"
       else null;
 
+    platformKey =
+      if stdenv.hostPlatform.isWindows or false
+      then "windows"
+      else if stdenv.hostPlatform.isLinux or false
+      then "linux"
+      else if stdenv.hostPlatform.isDarwin or false
+      then "macosx"
+      else if stdenv.hostPlatform.isFreeBSD or false
+      then "freebsd"
+      else if stdenv.hostPlatform.isCygwin or false
+      then "cygwin"
+      else "unix";
+
     expectedRocks =
       if lockFile == null
       then []
       else let
         lock = builtins.fromJSON (lib.readFile lockFile);
+        platformLock = lock.platforms or {};
+        platformSections = platformLock.${platformKey} or {};
+        sectionRocks = section: let
+          platformSection = platformSections.${section} or null;
+          sectionLock =
+            if platformSection != null
+            then platformSection
+            else lock.${section} or {};
+        in
+          sectionLock.rocks or {};
       in
         lib.concatMap (
           section:
-            lib.mapAttrsToList (_id: rock: "${rock.name}@${rock.version}") (
-              lock.${section}.rocks or {}
-            )
+            lib.mapAttrsToList (_id: rock: "${rock.name}@${rock.version}") (sectionRocks section)
         ) [
           "dependencies"
           "test_dependencies"

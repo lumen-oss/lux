@@ -169,7 +169,13 @@ async fn run_project_tests(
     config: &Config,
 ) -> Result<(), Error> {
     let rocks = project.toml().into_local()?;
-    let test_spec = match rocks.test().current_platform().to_validated(project) {
+    let platform = rockspec::platform::Identifier::default();
+    let test_dependencies = rocks.test_dependencies().get(&platform);
+    let test_spec = match rocks
+        .test()
+        .get(&platform)
+        .to_validated(project, test_dependencies)
+    {
         Ok(test_spec) => test_spec,
         Err(rockspec::test::Error::NoTestSpecDetected)
             if project.lua_version(config)? == lua::Version::Luau =>

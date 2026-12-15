@@ -14,6 +14,8 @@ use crate::rockspec::{
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Overrides {
+    #[serde(default)]
+    pub(crate) source: Option<crate::rockspec::toml::RockSourceTemplate>,
     #[serde(default, deserialize_with = "parse_map_to_dependency_vec_opt")]
     pub(crate) dependencies: Option<Vec<rockspec::lua_dependency::Spec>>,
     #[serde(default, deserialize_with = "parse_map_to_dependency_vec_opt")]
@@ -32,6 +34,7 @@ pub struct Overrides {
 
 impl Overrides {
     pub(crate) fn merge(&mut self, other: Self) {
+        self.source = other.source.or(self.source.take());
         self.dependencies = other.dependencies.or(self.dependencies.take());
         self.build_dependencies = other.build_dependencies.or(self.build_dependencies.take());
         self.external_dependencies = other

@@ -218,12 +218,13 @@ impl Partial {
                 .version_template
                 .try_generate(&self.lux_toml_dir, specrev)?,
         };
-        let source =
-            self.source_template
-                .try_generate(&self.lux_toml_dir, &self.package, &version)?;
-        let source = rockspec::PerPlatform::new(
-            rockspec::source::Remote::try_from(source).map_err(Error::RockSource)?,
-        );
+        let source = self
+            .source_templates()
+            .map(|template| {
+                let source = template.try_generate(&self.lux_toml_dir, &self.package, &version)?;
+                rockspec::source::Remote::try_from(source).map_err(Error::RockSource)
+            })
+            .transpose()?;
         let mut local = self.into_local()?;
         local.version = version;
 

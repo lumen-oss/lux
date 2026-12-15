@@ -12,7 +12,7 @@ use crate::rockspec::{
 use crate::ROCKSPEC_FUEL_LIMIT;
 
 use super::partial::Partial;
-use super::Error;
+use super::{Error, GenerateSourceError};
 
 pub(super) fn description(spec: &description::Spec) -> Option<LuaKV> {
     if spec == &description::Spec::default() {
@@ -124,6 +124,55 @@ pub(super) fn deploy(local: &Partial) -> Option<LuaKV> {
         base,
         |deploy| deploy.display_lua().value,
     ))
+}
+
+pub(super) fn source(
+    local: &Partial,
+    version: &package::Version,
+) -> Result<LuaKV, GenerateSourceError> {
+    let base = local
+        .source_template
+        .try_generate(&local.lux_toml_dir, &local.package, version)?
+        .display_lua();
+    let templates = local.source_templates();
+    let overrides: Vec<_> = local
+        .platforms
+        .entries
+        .iter()
+        .filter_map(|(identifier, overrides)| {
+            overrides
+                .source
+                .as_ref()
+                .map(|_| (identifier, templates.get(identifier)))
+        })
+        .sorted_by_key(|(identifier, _)| identifier.to_string())
+        .collect();
+    if overrides.is_empty() {
+        return Ok(base);
+    }
+    let platform_entries = overrides
+        .into_iter()
+        .map(|(identifier, template)| {
+            let source = template.try_generate(&local.lux_toml_dir, &local.package, version)?;
+            Ok(LuaKV {
+                key: identifier.to_string(),
+                value: source.display_lua().value,
+            })
+        })
+        .collect::<Result<Vec<_>, GenerateSourceError>>()?;
+    let platforms_kv = LuaKV {
+        key: "platforms".to_string(),
+        value: LuaValue::Table(platform_entries),
+    };
+    let mut value = base.value;
+    match &mut value {
+        LuaValue::Table(entries) => entries.push(platforms_kv),
+        _ => unreachable!(),
+    }
+    Ok(LuaKV {
+        key: base.key,
+        value,
+    })
 }
 
 pub(super) fn build(local: &Partial, project_root: &Path) -> LuaKV {

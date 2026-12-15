@@ -15,6 +15,7 @@ mod remote;
 mod render;
 mod validate;
 
+pub(crate) use self::gen::RockSourceTemplate;
 pub use self::gen::{GenerateSourceError, GenerateVersionError};
 pub use local::Local;
 pub use partial::{Partial, RunSpec};
@@ -1027,6 +1028,92 @@ type = "builtin"
             .get(&rockspec::platform::Identifier::Windows);
         assert!(windows_external.contains_key("FOO"));
         assert!(!windows_external.contains_key("BAR"));
+    }
+
+    #[test]
+    fn source_platform_overrides() {
+        let project_toml = r#"
+        package = "my-package"
+        version = "1.0.0"
+        lua = ">=5.1"
+
+        [source]
+        url = "git+https://example.com/$(PACKAGE).git"
+        tag = "v1.0.0"
+        file = "my-package-1.0.0.tar.gz"
+        dir = "my-package-1.0.0"
+
+        [platforms.windows.source]
+        url = "git+https://example.com/windows/$(PACKAGE).git"
+
+        [platforms.macosx.source]
+        branch = "macos"
+
+        [build]
+        type = "builtin"
+        "#;
+
+        let remote = Partial::new(TOML_FILE_NAME, project_toml, PathBuf::default())
+            .unwrap()
+            .into_remote(None)
+            .unwrap();
+
+        let base_url: git::remote::Url = "https://example.com/my-package.git".parse().unwrap();
+        let windows_url: git::remote::Url = "https://example.com/windows/my-package.git"
+            .parse()
+            .unwrap();
+
+        let linux = remote.source().get(&rockspec::platform::Identifier::Linux);
+        assert_eq!(
+            linux.source_spec,
+            rockspec::source::Spec::Git(git::Source {
+                url: base_url.clone(),
+                git_ref: Some(git::Ref::Tag("v1.0.0".into())),
+            })
+        );
+        assert_eq!(linux.archive_name, Some("my-package-1.0.0.tar.gz".into()));
+        assert_eq!(linux.unpack_dir, Some("my-package-1.0.0".into()));
+
+        let windows = remote
+            .source()
+            .get(&rockspec::platform::Identifier::Windows);
+        assert_eq!(
+            windows.source_spec,
+            rockspec::source::Spec::Git(git::Source {
+                url: windows_url,
+                git_ref: Some(git::Ref::Tag("v1.0.0".into())),
+            })
+        );
+        assert_eq!(windows.archive_name, Some("my-package-1.0.0.tar.gz".into()));
+        assert_eq!(windows.unpack_dir, Some("my-package-1.0.0".into()));
+
+        let macosx = remote.source().get(&rockspec::platform::Identifier::MacOSX);
+        assert_eq!(
+            macosx.source_spec,
+            rockspec::source::Spec::Git(git::Source {
+                url: base_url,
+                git_ref: Some(git::Ref::Branch("macos".into())),
+            })
+        );
+        assert_eq!(macosx.archive_name, Some("my-package-1.0.0.tar.gz".into()));
+        assert_eq!(macosx.unpack_dir, Some("my-package-1.0.0".into()));
+
+        let lua = remote.to_lua_remote_rockspec_string().unwrap();
+        assert!(lua.contains("platforms = {"));
+        assert!(lua.contains("windows = {"));
+        assert!(lua.contains("https://example.com/windows/my-package.git"));
+
+        let reparsed = rockspec::lua::Remote::new(&lua).unwrap();
+        for identifier in [
+            rockspec::platform::Identifier::Linux,
+            rockspec::platform::Identifier::Windows,
+            rockspec::platform::Identifier::MacOSX,
+        ] {
+            assert_eq!(
+                reparsed.source().get(&identifier),
+                remote.source().get(&identifier)
+            );
+        }
     }
 
     #[test]
