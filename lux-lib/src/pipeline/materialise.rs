@@ -20,7 +20,7 @@ use crate::{
     hash::HasIntegrity,
     lockfile::{LockedPackage, RemotePackageSourceUrl},
     operations::{self, fetch, unpack},
-    rockspec::Rockspec,
+    rockspec::{platform, Rockspec},
     tree::EntryType,
 };
 
@@ -73,6 +73,8 @@ pub(crate) struct Materialise<'a> {
     #[builder(start_fn)]
     pub(crate) config: &'a Config,
     pub(crate) resolved: ResolvedArtifacts,
+    #[builder(default)]
+    pub(crate) platform: platform::Identifier,
 }
 
 impl<State> MaterialiseBuilder<'_, State>
@@ -82,6 +84,7 @@ where
     pub(crate) async fn materialise(self) -> Result<MaterialiseArtifacts, Error> {
         let args = self._build();
         let config = args.config;
+        let platform = args.platform;
 
         let artifacts: MaterialiseArtifacts = args
             .resolved
@@ -97,10 +100,13 @@ where
         });
 
         futures::stream::iter(jobs)
-            .map(|(section, id, package)| async move {
-                materialise(config, package)
-                    .await
-                    .map(|package| (section, id, package))
+            .map(|(section, id, package)| {
+                let platform = platform.clone();
+                async move {
+                    materialise(config, &platform, package)
+                        .await
+                        .map(|package| (section, id, package))
+                }
             })
             .buffered(config.max_jobs())
             .try_fold(
@@ -119,6 +125,7 @@ where
 
 async fn materialise(
     config: &Config,
+    platform: &platform::Identifier,
     resolved: ResolvedPackage,
 ) -> Result<MaterialisedPackage, Error> {
     let ResolvedPackage {
@@ -163,9 +170,15 @@ async fn materialise(
                     .ok_or_else(|| Error::MissingSourceUrl(name.clone()))?;
                 let source_spec =
                     RemotePackageSourceSpec::SrcRock(SrcRockSource { bytes, source_url });
-                let (package, dir, source_root) =
-                    fetch_and_hash_source(&rockspec, spec, Some(source_spec), Some(source), config)
-                        .await?;
+                let (package, dir, source_root) = fetch_and_hash_source(
+                    &rockspec,
+                    spec,
+                    Some(source_spec),
+                    Some(source),
+                    config,
+                    platform,
+                )
+                .await?;
                 let artifact = PackageSource::SourceDir(source_root);
                 (package, artifact, Some(dir))
             }
@@ -188,9 +201,15 @@ async fn materialise(
         }
         None => {
             let source_spec = RemotePackageSourceSpec::RockSpec(source_url);
-            let (package, dir, source_root) =
-                fetch_and_hash_source(&rockspec, spec, Some(source_spec), Some(source), config)
-                    .await?;
+            let (package, dir, source_root) = fetch_and_hash_source(
+                &rockspec,
+                spec,
+                Some(source_spec),
+                Some(source),
+                config,
+                platform,
+            )
+            .await?;
             let artifact = PackageSource::SourceDir(source_root);
             (package, artifact, Some(dir))
         }
@@ -230,8 +249,9 @@ fn src_rock_source_root<R: Rockspec>(
     rockspec: &R,
     source_url: &RemotePackageSourceUrl,
     unpacked_root: &Path,
+    platform: &platform::Identifier,
 ) -> PathBuf {
-    let git = match &rockspec.source().current_platform().source_spec {
+    let git = match &rockspec.source().get(platform).source_spec {
         rockspec::source::Spec::Git(git) if is_src_rock_url(source_url) => git,
         _ => return unpacked_root.to_path_buf(),
     };
@@ -248,6 +268,7 @@ pub(crate) async fn fetch_and_hash_source<R: Rockspec + HasIntegrity>(
     source_spec: Option<RemotePackageSourceSpec>,
     source: Option<remote::package::Source>,
     config: &Config,
+    platform: &platform::Identifier,
 ) -> Result<(LockedPackage, TempDir, PathBuf), build::Error> {
     let temp_dir = fs::tempfile::tempdir()?;
     let source_metadata = match source_spec {
@@ -261,12 +282,14 @@ pub(crate) async fn fetch_and_hash_source<R: Rockspec + HasIntegrity>(
         }
         Some(RemotePackageSourceSpec::RockSpec(source_url)) => {
             operations::FetchSrc::new(temp_dir.path(), rockspec, config)
+                .platform(platform.clone())
                 .maybe_source_url(source_url)
                 .fetch_internal()
                 .await?
         }
         None => {
             operations::FetchSrc::new(temp_dir.path(), rockspec, config)
+                .platform(platform.clone())
                 .fetch_internal()
                 .await?
         }
@@ -291,7 +314,12 @@ pub(crate) async fn fetch_and_hash_source<R: Rockspec + HasIntegrity>(
         hashes,
     );
 
-    let source_root = src_rock_source_root(rockspec, &source_metadata.source_url, temp_dir.path());
+    let source_root = src_rock_source_root(
+        rockspec,
+        &source_metadata.source_url,
+        temp_dir.path(),
+        platform,
+    );
 
     Ok((package, temp_dir, source_root))
 }
@@ -328,7 +356,12 @@ source = { url = "git+https://github.com/lunarmodules/busted.git", tag = "v2.3.0
         };
 
         assert_eq!(
-            src_rock_source_root(&git_rockspec(), &source_url, unpacked.path()),
+            src_rock_source_root(
+                &git_rockspec(),
+                &source_url,
+                unpacked.path(),
+                &platform::Identifier::default()
+            ),
             unpacked.path().join("busted")
         );
     }
@@ -343,7 +376,12 @@ source = { url = "git+https://github.com/lunarmodules/busted.git", tag = "v2.3.0
         };
 
         assert_eq!(
-            src_rock_source_root(&git_rockspec(), &source_url, unpacked.path()),
+            src_rock_source_root(
+                &git_rockspec(),
+                &source_url,
+                unpacked.path(),
+                &platform::Identifier::default()
+            ),
             unpacked.path()
         );
     }
@@ -395,6 +433,7 @@ source = { url = "git+https://github.com/lunarmodules/busted.git", tag = "v2.3.0
             Some(RemotePackageSourceSpec::RockSpec(Some(source_url))),
             None,
             &config,
+            &platform::Identifier::default(),
         )
         .await
         .unwrap();
