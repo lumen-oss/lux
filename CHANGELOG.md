@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.55.10](https://github.com/lumen-oss/lux/compare/v0.55.9...v0.55.10) `lux-cli` - 2026-12-15
+
+### Fixed
+- don't enforce true|false for --no-prompt flag ([#2309](https://github.com/lumen-oss/lux/pull/2309))
+
 ## [0.55.9](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.8...lux-lsp-v0.55.9) `lux-lsp` - 2026-12-14
 
 ### Other
