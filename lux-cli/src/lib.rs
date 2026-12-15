@@ -10,6 +10,7 @@ use crate::{
 use lux_lib::package;
 use miette::Result;
 use std::error::Error;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use add::Add;
@@ -183,8 +184,12 @@ pub struct Cli {
 
     /// Skip prompts, selecting the default option.{n}
     /// Prompting is enabled by default in terminal/TTY environments.
-    #[arg(long, global = true)]
-    pub no_prompt: Option<bool>,
+    #[arg(
+        long,
+        global = true,
+        default_value_t = !std::io::stdin().is_terminal(),
+    )]
+    pub no_prompt: bool,
 
     /// Configure Lux for a specific environment.{n}
     /// Valid presets are: 'nvim', 'rojo'.
