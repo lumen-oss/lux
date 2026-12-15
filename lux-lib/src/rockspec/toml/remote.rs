@@ -1,16 +1,15 @@
 use std::collections::HashMap;
 use std::io;
 
-use itertools::Itertools;
 use ssri::Integrity;
 
 use crate::hash::HasIntegrity;
 use crate::package;
-use crate::package::{BuildDependencies, Dependencies};
 use crate::rockspec::{self, display::AsLuaKV, Rockspec};
 
 use super::local::Local;
-use super::{build_spec_with_autodetected_modules, validate_generated_lua, Error};
+use super::render;
+use super::Error;
 
 /// The `lux.toml`, after being validated and prepared for upload
 #[derive(Debug)]
@@ -24,6 +23,16 @@ impl Remote {
         Ok(rockspec::lua::Remote::new(
             &self.to_lua_remote_rockspec_string()?,
         )?)
+    }
+
+    fn generate_source(&self) -> Result<rockspec::display::LuaKV, Error> {
+        let lux_toml_dir = &self.local.internal.lux_toml_dir;
+        self.local
+            .internal
+            .source_template
+            .try_generate(lux_toml_dir, &self.local.internal.package, self.version())
+            .map_err(Error::from)
+            .map(|source| source.display_lua())
     }
 }
 
@@ -116,94 +125,33 @@ version = "{}""#,
 
         let mut template = Vec::new();
 
-        if self.local.description != rockspec::description::Spec::default() {
-            template.push(self.local.description.display_lua());
+        if let Some(description) = render::description(&self.local.description) {
+            template.push(description);
         }
-
-        if self.local.supported_platforms != rockspec::platform::Support::default() {
-            template.push(self.local.supported_platforms.display_lua());
-        }
-
+        if let Some(supported_platforms) =
+            render::supported_platforms(&self.local.supported_platforms)
         {
-            let mut dependencies = self.local.internal.dependencies.clone().unwrap_or_default();
-            if !self.local.lua.is_luau() {
-                dependencies.insert(
-                    0,
-                    package::Req {
-                        name: "lua".into(),
-                        version_req: self.local.lua.clone(),
-                    }
-                    .into(),
-                );
-            }
-            template.push(Dependencies(&dependencies).display_lua());
+            template.push(supported_platforms);
+        }
+        template.push(render::dependencies(&self.local.internal, &self.local.lua));
+        if let Some(build_dependencies) = render::build_dependencies(&self.local.internal) {
+            template.push(build_dependencies);
+        }
+        if let Some(external_dependencies) = render::external_dependencies(&self.local.internal) {
+            template.push(external_dependencies);
         }
 
-        let mut build_dependencies = self
-            .local
-            .internal
-            .build_dependencies
-            .as_ref()
-            .cloned()
-            .unwrap_or_default();
+        template.push(self.generate_source()?);
 
-        let build_backend_dependency = self
-            .local
-            .internal
-            .build
-            .build_type
-            .as_ref()
-            .and_then(|build_type| build_type.luarocks_build_backend());
-
-        if let Some(build_backend_dependency) = build_backend_dependency {
-            build_dependencies.push(build_backend_dependency);
+        if let Some(deploy) = render::deploy(&self.local.internal) {
+            template.push(deploy);
         }
+        template.push(render::build(&self.local.internal, lux_toml_dir));
 
-        if !build_dependencies.is_empty() {
-            template.push(BuildDependencies(&build_dependencies).display_lua());
-        }
-
-        match self.local.internal.external_dependencies {
-            Some(ref external_dependencies) if !external_dependencies.is_empty() => {
-                template.push(
-                    rockspec::external_dependency::Dependencies(external_dependencies)
-                        .display_lua(),
-                );
-            }
-            _ => {}
-        }
-
-        let source = self
-            .local
-            .internal
-            .source_template
-            .try_generate(lux_toml_dir, &self.local.internal.package, self.version())
-            .map_err(Error::from)?;
-        template.push(source.display_lua());
-
-        if let Some(ref deploy) = self.local.internal.deploy {
-            template.push(deploy.display_lua());
-        }
-
-        template.push(
-            build_spec_with_autodetected_modules(&self.local.internal.build, lux_toml_dir)
-                .display_lua(),
-        );
-
-        let unformatted_code = std::iter::once(starter)
-            .chain(template.into_iter().map(|kv| kv.to_string()))
-            .join("\n\n");
-        let result = match stylua_lib::format_code(
-            &unformatted_code,
-            stylua_lib::Config::default(),
-            None,
-            stylua_lib::OutputVerification::Full,
-        ) {
-            Ok(formatted_code) => formatted_code,
-            Err(_) => unformatted_code,
-        };
-        validate_generated_lua(&result)?;
-        Ok(result)
+        let assembled = render::assemble_rockspec(starter, template);
+        let formatted = render::format_lua(&assembled);
+        render::validate_generated_lua(&formatted)?;
+        Ok(formatted)
     }
 }
 
