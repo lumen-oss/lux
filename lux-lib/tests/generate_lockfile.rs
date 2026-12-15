@@ -82,6 +82,8 @@ async fn generated_lockfile_matches_install() {
     };
 
     assert_eq!(generated, installed);
+    let generated_json: serde_json::Value = serde_json::from_str(&generated).unwrap();
+    assert!(generated_json.get("platforms").is_none());
 }
 
 /// The generated lockfile must list the project's direct dependencies as
