@@ -6,7 +6,6 @@ use std::{
     str::FromStr,
 };
 use thiserror::Error;
-use walkdir::WalkDir;
 
 use crate::{
     build::{
@@ -245,62 +244,39 @@ pub(crate) fn autodetect_modules(
     ),
     AutoDetectModulesError,
 > {
-    let (modules, teal_files): (Vec<_>, Vec<_>) = WalkDir::new(build_dir.join("src"))
-        .into_iter()
-        .chain(WalkDir::new(build_dir.join("lua")))
-        .chain(WalkDir::new(build_dir.join("lib")))
-        .filter_map(|file| {
-            file.ok().and_then(|file| {
-                let is_source = PathBuf::from(file.file_name())
-                    .extension()
-                    .is_some_and(|ext| matches!(ext.to_str(), Some("lua" | "luau" | "tl")));
-                if is_source
-                    && file.file_type().is_file()
-                    && !exclude.contains(&file.clone().into_path())
-                {
-                    Some(file)
-                } else {
-                    None
-                }
-            })
-        })
-        .map(|file| {
-            let diff: PathBuf = unsafe {
-                pathdiff::diff_paths(build_dir.join(file.clone().into_path()), build_dir)
-                    .unwrap_unchecked()
-            };
-            if diff.extension().is_some_and(|ext| ext == "tl") {
-                return Ok::<_, AutoDetectModulesError>(Either::Right(diff));
-            }
+    let (modules, teal_files): (Vec<_>, Vec<_>) = [
+        build_dir.join("src"),
+        build_dir.join("lua"),
+        build_dir.join("lib"),
+    ]
+    .into_iter()
+    .flat_map(|root| lua::Module::detect(&root, &["lua", "luau", "tl"], &exclude))
+    .try_collect::<_, Vec<_>, _>()?
+    .into_iter()
+    .map(|(mut lua_module, file)| {
+        let diff: PathBuf = unsafe { pathdiff::diff_paths(&file, build_dir).unwrap_unchecked() };
+        if diff.extension().is_some_and(|ext| ext == "tl") {
+            return Ok::<_, AutoDetectModulesError>(Either::Right(diff));
+        }
 
-            let mut pathbuf = diff.components().skip(1).collect::<PathBuf>();
-            let lua_module = if pathbuf
-                .parent()
-                .is_none_or(|parent| parent.as_os_str().is_empty())
-            {
-                pathbuf.set_extension("");
-                lua::Module::from_pathbuf(pathbuf)?
-            } else {
-                let mut lua_module = lua::Module::from_pathbuf(pathbuf)?;
-                if matches!(
-                    file.file_name().to_string_lossy().as_bytes(),
-                    b"init.lua" | b"init.luau"
-                ) {
-                    unsafe {
-                        lua_module =
-                            lua_module.join(&lua::Module::from_str("init").unwrap_unchecked());
-                    }
-                }
-                lua_module
-            };
-            Ok::<_, AutoDetectModulesError>(Either::Left((
-                lua_module,
-                rockspec::build::backend::ModuleSpec::SourcePath(diff),
-            )))
-        })
-        .try_collect::<_, Vec<_>, _>()?
-        .into_iter()
-        .partition_map(|detected| detected);
+        if diff.components().count() > 2
+            && matches!(
+                file.file_name().and_then(|name| name.to_str()),
+                Some("init.lua" | "init.luau")
+            )
+        {
+            unsafe {
+                lua_module = lua_module.join(&lua::Module::from_str("init").unwrap_unchecked());
+            }
+        }
+        Ok(Either::Left((
+            lua_module,
+            rockspec::build::backend::ModuleSpec::SourcePath(diff),
+        )))
+    })
+    .try_collect::<_, Vec<_>, _>()?
+    .into_iter()
+    .partition_map(|detected| detected);
     Ok((modules.into_iter().collect(), teal_files))
 }
 

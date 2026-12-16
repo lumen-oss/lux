@@ -1,6 +1,7 @@
 use std::{
+    collections::HashSet,
     fmt::Display,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     str::FromStr,
 };
 
@@ -8,6 +9,7 @@ use miette::Diagnostic;
 use path_slash::PathBufExt;
 use serde::Deserialize;
 use thiserror::Error;
+use walkdir::WalkDir;
 
 use crate::target::c_dylib_extension;
 
@@ -82,6 +84,35 @@ impl Module {
 
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+
+    pub(crate) fn detect(
+        root: &Path,
+        extensions: &[&str],
+        exclude: &HashSet<PathBuf>,
+    ) -> Vec<Result<(Self, PathBuf), ParseError>> {
+        WalkDir::new(root)
+            .into_iter()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.into_path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| extensions.contains(&ext))
+                    && !exclude.contains(path)
+            })
+            .map(|path| {
+                let mut relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                if relative
+                    .parent()
+                    .is_none_or(|parent| parent.as_os_str().is_empty())
+                {
+                    relative.set_extension("");
+                }
+                Self::from_pathbuf(relative).map(|module| (module, path))
+            })
+            .collect()
     }
 }
 
