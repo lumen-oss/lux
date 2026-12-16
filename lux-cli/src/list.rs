@@ -3,11 +3,11 @@ use std::collections::HashSet;
 
 use clap::Args;
 use itertools::Itertools as _;
-use lux_lib::{config::Config, lockfile::PinnedState, lua, tree::InstallTree};
+use lux_lib::{config::Config, lockfile::PinnedState, tree::InstallTree};
 use miette::{IntoDiagnostic, Result};
 use text_trees::{FormatCharacters, StringTreeNode, TreeFormatting};
 
-use crate::args::OutputFormat;
+use crate::{args::OutputFormat, workspace::current_workspace_or_user_tree};
 
 #[derive(Args)]
 pub struct ListCmd {
@@ -23,9 +23,9 @@ pub struct ListCmd {
     removable: bool,
 }
 
-/// List rocks that are installed in the user tree
+/// List rocks that are installed in the current workspace or user tree
 pub fn list_installed(list_data: ListCmd, config: Config) -> Result<()> {
-    let tree = config.user_tree(lua::Version::from(&config)?.clone())?;
+    let tree = current_workspace_or_user_tree(&config)?;
     let lockfile = tree.lockfile()?;
     let mut available_rocks = tree.list()?;
     if list_data.orphans {
