@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -8,7 +9,6 @@ use super::InstallProject;
 use bon::Builder;
 use itertools::Itertools;
 use thiserror::Error;
-use walkdir::WalkDir;
 
 use crate::rockspec;
 use crate::{
@@ -170,38 +170,28 @@ where
 fn collect_installed_files(tree: &impl InstallTree) -> Result<InstalledFiles, Error> {
     let mut lua_sources = Vec::new();
     let mut native_modules = Vec::new();
+    let exclude = HashSet::new();
     let c_dylib_ext = c_dylib_extension();
 
     for package in tree.list()?.values().flatten() {
         let layout = tree.layout_for(&package.spec);
         if layout.src.is_dir() {
             let src_canonical = layout.src.canonicalize().unwrap_or(layout.src.clone());
-            for path in WalkDir::new(&src_canonical)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .map(|e| e.into_path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "lua"))
-            {
-                let rel = path
-                    .strip_prefix(&src_canonical)
-                    .unwrap_or(&path)
-                    .with_extension("");
-                if let Ok(module) = lua::Module::from_pathbuf(rel) {
-                    lua_sources.push((module, path));
-                }
-            }
+            lua_sources.extend(
+                lua::Module::detect(&src_canonical, &["lua"], &exclude)
+                    .into_iter()
+                    .filter_map(Result::ok),
+            );
         }
 
         if layout.lib.is_dir() {
-            let lib_canononical = layout.lib.canonicalize().unwrap_or(layout.lib.clone());
-            for path in WalkDir::new(&lib_canononical)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .map(|e| e.into_path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == c_dylib_ext))
-            {
-                native_modules.push(path);
-            }
+            let lib_canonical = layout.lib.canonicalize().unwrap_or(layout.lib.clone());
+            native_modules.extend(
+                lua::Module::detect(&lib_canonical, &[c_dylib_ext], &exclude)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .map(|(_, path)| path),
+            );
         }
     }
     #[cfg(not(target_os = "linux"))]
