@@ -11,9 +11,7 @@ use path_slash::PathExt;
 use thiserror::Error;
 use tokio::process::Command;
 
-use crate::{
-    build::external_dependency::ExternalDependencyInfo, config::Config, fs, lua, rockspec,
-};
+use crate::{build::external_dependency::ExternalDependencyInfo, config::Config, fs, lua};
 
 #[derive(Error, Debug, Diagnostic)]
 #[non_exhaustive]
@@ -58,7 +56,7 @@ fn validate_output(output: &Output) -> Result<(), Error> {
 fn mk_def_file(
     dir: &Path,
     output_file_name: &str,
-    target_module: &rockspec::build::backend::Module,
+    target_module: &lua::Module,
 ) -> Result<PathBuf, fs::Error> {
     let mut def_file: PathBuf = dir.join(output_file_name);
     def_file.set_extension(".def");
@@ -85,7 +83,7 @@ pub(crate) struct Linker<'a> {
     target_file_name: &'a str,
     libdir_args: Vec<String>,
     library_args: Vec<String>,
-    target_module: &'a rockspec::build::backend::Module,
+    target_module: &'a lua::Module,
     target_parent_dir: &'a Path,
     objects: Vec<PathBuf>,
     config: &'a Config,

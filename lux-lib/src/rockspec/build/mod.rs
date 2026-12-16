@@ -1,7 +1,7 @@
 pub mod backend;
 pub(crate) mod internal;
 
-use crate::package;
+use crate::{lua, package};
 use path_slash::PathBufExt;
 
 use itertools::{Either, Itertools};
@@ -55,32 +55,34 @@ impl Spec {
     pub(crate) fn from_internal_spec(internal: internal::Spec) -> Result<Self, internal::Error> {
         let backend = match internal.build_type.unwrap_or_default() {
             internal::Type::Builtin => {
-                Some(backend::Spec::Builtin(
-                    backend::Builtin {
-                        modules: internal
-                            .builtin_spec
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(key, module_spec_internal)| {
-                                let key_str = match key {
-                                    serde_util::LuaTableKey::IntKey(_) => {
-                                        Err(internal::Error::ModulesHaveListElements)
+                Some(
+                    backend::Spec::Builtin(
+                        backend::Builtin {
+                            modules: internal
+                                .builtin_spec
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|(key, module_spec_internal)| {
+                                    let key_str = match key {
+                                        serde_util::LuaTableKey::IntKey(_) => {
+                                            Err(internal::Error::ModulesHaveListElements)
+                                        }
+                                        serde_util::LuaTableKey::StringKey(str) => {
+                                            Ok(lua::Module::from_str(str.as_str())?)
+                                        }
+                                    }?;
+                                    match backend::ModuleSpec::from_internal(module_spec_internal) {
+                                        Ok(module_spec) => Ok((key_str, module_spec)),
+                                        Err(err) => Err(err.into()),
                                     }
-                                    serde_util::LuaTableKey::StringKey(str) => {
-                                        Ok(backend::Module::from_str(str.as_str())?)
-                                    }
-                                }?;
-                                match backend::ModuleSpec::from_internal(module_spec_internal) {
-                                    Ok(module_spec) => Ok((key_str, module_spec)),
-                                    Err(err) => Err(err.into()),
-                                }
-                            })
-                            .collect::<Result<
-                                HashMap<backend::Module, backend::ModuleSpec>,
-                                internal::Error,
-                            >>()?,
-                    },
-                ))
+                                })
+                                .collect::<Result<
+                                    HashMap<lua::Module, backend::ModuleSpec>,
+                                    internal::Error,
+                                >>()?,
+                        },
+                    ),
+                )
             }
             internal::Type::Make => {
                 let default = backend::Make::default();
@@ -281,7 +283,7 @@ impl LibPathBufTable {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibTarget {
     /// A Lua module name. Dots separate directories.
-    Module(backend::Module),
+    Module(lua::Module),
     /// A file copied to the library directory under its own name.
     File(String),
 }
@@ -344,7 +346,7 @@ pub struct Install {
         feature = "schema",
         schemars(with = "std::collections::BTreeMap<String, String>")
     )]
-    pub lua: HashMap<backend::Module, PathBuf>,
+    pub lua: HashMap<lua::Module, PathBuf>,
     /// Native libraries, keyed by Lua module name.
     ///
     /// The library keeps its source file name and is installed in the module's directory:
@@ -374,7 +376,7 @@ pub struct Install {
 
 fn deserialize_module_path_map<'de, D>(
     deserializer: D,
-) -> Result<HashMap<backend::Module, PathBuf>, D::Error>
+) -> Result<HashMap<lua::Module, PathBuf>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -638,7 +640,7 @@ mod tests {
     pub fn install_spec_roundtrip() {
         let spec = Install {
             lua: HashMap::from([(
-                "mymod".parse::<backend::Module>().unwrap(),
+                "mymod".parse::<lua::Module>().unwrap(),
                 "src/mymod.lua".into(),
             )]),
             lib: HashMap::from([
@@ -679,7 +681,7 @@ mod tests {
             )])),
             install: Some(Install {
                 lua: HashMap::from([(
-                    "extra".parse::<backend::Module>().unwrap(),
+                    "extra".parse::<lua::Module>().unwrap(),
                     "src/extra.lua".into(),
                 )]),
                 bin: HashMap::from([("mytool".into(), "bin/mytool".into())]),
