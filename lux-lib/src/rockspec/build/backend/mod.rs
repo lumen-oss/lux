@@ -1,5 +1,7 @@
 //! Build backends, serialized from the build table.
 
+use crate::package;
+
 pub(crate) mod builtin;
 mod cmake;
 mod make;
@@ -55,6 +57,16 @@ impl Spec {
             | Self::Source => false,
         }
     }
+}
+
+/// Returns whether `name` is a LuaRocks build backend that Lux ships built-in.
+pub fn is_builtin_backend_dependency(name: &package::Name) -> bool {
+    matches!(
+        name.to_string().as_str(),
+        "luarocks-build-rust-mlua"
+            | "luarocks-build-rust-binary"
+            | "luarocks-build-treesitter-parser"
+    )
 }
 
 /// Specification for building a rock with the `command` build backend

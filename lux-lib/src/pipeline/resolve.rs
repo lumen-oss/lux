@@ -36,14 +36,7 @@ pub(crate) fn build_dependencies_to_install<R: Rockspec>(rockspec: &R) -> Vec<pa
         .build_dependencies()
         .current_platform()
         .iter()
-        .filter(|dep| {
-            !matches!(
-                dep.name().to_string().as_str(),
-                "luarocks-build-rust-mlua"
-                    | "luarocks-build-rust-binary"
-                    | "luarocks-build-treesitter-parser"
-            )
-        })
+        .filter(|dep| !rockspec::build::backend::is_builtin_backend_dependency(dep.name()))
         .map(|dep| dep.name().clone())
         .collect_vec();
 

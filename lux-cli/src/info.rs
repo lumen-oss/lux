@@ -3,7 +3,7 @@ use lux_lib::package;
 use lux_lib::{
     config::Config,
     operations::resolve::{self, Dependencies, ResolvedDependencies},
-    rockspec::{lua_dependency, Rockspec},
+    rockspec::{build::backend, lua_dependency, Rockspec},
     tree::InstallTree,
 };
 use miette::{IntoDiagnostic, Result};
@@ -27,8 +27,13 @@ struct PackageInfo {
     description: Option<String>,
     license: Option<String>,
     maintainer: Option<String>,
+    homepage: Option<String>,
+    installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install_dir: Option<String>,
+    modules: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lua: Option<String>,
     dependencies: Vec<resolve::Dependency>,
@@ -55,6 +60,19 @@ pub async fn info(data: Info, config: Config) -> Result<()> {
         dependencies,
     } = Dependencies::new(&data.package, &config).resolve().await?;
 
+    let install_dir = tree.install_dir(&data.package)?;
+    let installed = install_dir.is_some();
+    let installed_in = installed.then(|| tree.root().display().to_string());
+    let install_dir = install_dir.map(|dir| dir.display().to_string());
+    let modules = if installed {
+        tree.installed_modules(&data.package)?
+            .into_iter()
+            .map(|module| module.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let info = PackageInfo {
         name: rockspec.package().to_string(),
         version: rockspec.version().to_string(),
@@ -67,13 +85,24 @@ pub async fn info(data: Info, config: Config) -> Result<()> {
             .map(ToString::to_string),
         license: rockspec.description().license.clone(),
         maintainer: rockspec.description().maintainer.clone(),
-        installed_in: tree
-            .match_rocks(&data.package)?
-            .is_found()
-            .then(|| tree.root().display().to_string()),
+        homepage: rockspec
+            .description()
+            .homepage
+            .as_ref()
+            .map(ToString::to_string),
+        installed,
+        installed_in,
+        install_dir,
+        modules,
         lua: (!rockspec.lua().is_any()).then(|| rockspec.lua().to_string()),
         dependencies,
-        build_dependencies: sorted(rockspec.build_dependencies().current_platform()),
+        build_dependencies: sorted(
+            rockspec
+                .build_dependencies()
+                .current_platform()
+                .iter()
+                .filter(|dependency| !backend::is_builtin_backend_dependency(dependency.name())),
+        ),
         test_dependencies: sorted(rockspec.test_dependencies().current_platform()),
     };
 
@@ -85,15 +114,17 @@ pub async fn info(data: Info, config: Config) -> Result<()> {
     Ok(())
 }
 
-fn sorted(dependencies: &[lua_dependency::Spec]) -> Vec<String> {
-    let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
+fn sorted<'a>(dependencies: impl IntoIterator<Item = &'a lua_dependency::Spec>) -> Vec<String> {
+    let mut dependencies: Vec<String> = dependencies.into_iter().map(ToString::to_string).collect();
     dependencies.sort();
     dependencies
 }
 
 fn print_text(info: &PackageInfo) -> Result<()> {
     if let Some(installed_in) = &info.installed_in {
-        println!("Currently installed in {installed_in}");
+        println!("Installed: yes ({installed_in})");
+    } else {
+        println!("Installed: no");
     }
 
     println!("Package name: {}", info.name);
@@ -115,6 +146,20 @@ fn print_text(info: &PackageInfo) -> Result<()> {
         "Maintainer: {}",
         info.maintainer.as_deref().unwrap_or("Unspecified")
     );
+    println!("Homepage: {}", info.homepage.as_deref().unwrap_or("None"));
+    if info.installed {
+        if let Some(install_dir) = &info.install_dir {
+            println!("Install directory: {install_dir}");
+        }
+        if info.modules.is_empty() {
+            println!("Installed modules: none");
+        } else {
+            println!("Installed modules:");
+            for module in &info.modules {
+                println!("  {module}");
+            }
+        }
+    }
 
     print_dependencies("Dependencies", &info.dependencies, info.lua.as_deref())?;
     print_section("Build dependencies", &info.build_dependencies);

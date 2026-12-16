@@ -5,10 +5,11 @@ use crate::{
     fs,
     lockfile::{self, LockedPackage, Lockfile, ReadOnly},
     lua, path,
+    target::c_dylib_extension,
     variables::{GetVariableError, HasVariables},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -256,6 +257,42 @@ impl Tree {
             None => Ok(RockMatches::NotFound(req.clone())),
         }
     }
+
+    pub fn installed_modules(&self, req: &package::Req) -> Result<Vec<lua::Module>, Error> {
+        let exclude = HashSet::new();
+        let c_dylib_ext = c_dylib_extension();
+        let mut modules = self
+            .list()?
+            .into_values()
+            .flatten()
+            .filter(|package| {
+                package.name() == req.name() && req.version_req().matches(package.version())
+            })
+            .flat_map(|package| {
+                let layout = self.layout_for(package.spec());
+                lua::Module::detect(&layout.src, &["lua", "luau"], &exclude)
+                    .into_iter()
+                    .chain(lua::Module::detect(&layout.lib, &[c_dylib_ext], &exclude))
+                    .filter_map(Result::ok)
+                    .map(|(module, _)| module)
+            })
+            .collect::<Vec<_>>();
+        modules.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        modules.dedup();
+        Ok(modules)
+    }
+
+    pub fn install_dir(&self, req: &package::Req) -> Result<Option<PathBuf>, Error> {
+        Ok(self
+            .list()?
+            .into_values()
+            .flatten()
+            .filter(|package| {
+                package.name() == req.name() && req.version_req().matches(package.version())
+            })
+            .max_by(|a, b| a.version().cmp(b.version()))
+            .map(|package| self.layout_for(package.spec()).root))
+    }
 }
 
 fn link_binaries(src: &Path, dest: &Path) -> Result<(), Error> {
@@ -449,7 +486,7 @@ mod tests {
         config,
         lockfile::{self, locked_package, LockedPackage},
         lua,
-        tree::{InstallTree, RockLayout},
+        tree::{InstallTree, RockLayout, RockMatches},
         variables,
     };
 
@@ -594,6 +631,52 @@ mod tests {
                 layout.conf.to_string_lossy().to_string(),
                 layout.doc.to_string_lossy().to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn installed_modules() {
+        let tree_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/test/sample-tree");
+
+        let temp = assert_fs::TempDir::new().unwrap();
+        temp.copy_from(&tree_path, &["**"]).unwrap();
+        let tree_path = temp.to_path_buf();
+
+        let config = config::Builder::new()
+            .unwrap()
+            .user_tree(Some(tree_path.clone()))
+            .build()
+            .unwrap();
+        let tree = config.user_tree(lua::Version::Lua51).unwrap();
+        let req = package::Req::parse("neorg@8.8.1-1").unwrap();
+
+        let RockMatches::Single(id) = tree.match_rocks(&req).unwrap() else {
+            panic!("expected a single matching package in the sample tree");
+        };
+        let packages = tree.list().unwrap();
+        let locked_package = packages
+            .values()
+            .flatten()
+            .find(|package| package.id() == id)
+            .unwrap();
+        let layout = tree.layout_for(locked_package.spec());
+        std::fs::write(layout.src.join("hello.lua"), "return {}").unwrap();
+
+        let modules = tree.installed_modules(&req).unwrap();
+
+        let mut expected: Vec<lua::Module> = vec![
+            "extra".parse().unwrap(),
+            "foo.bar".parse().unwrap(),
+            "hello".parse().unwrap(),
+        ];
+        if crate::target::c_dylib_extension() == "so" {
+            expected.insert(0, "bat.baz".parse().unwrap());
+        }
+        assert_eq!(modules, expected);
+        assert_eq!(
+            tree.install_dir(&req).unwrap(),
+            Some(tree.root().join(format!("{id}-neorg@8.8.1-1")))
         );
     }
 }
