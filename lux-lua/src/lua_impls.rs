@@ -400,7 +400,7 @@ impl IntoLua for RockspecFormatLua {
 }
 
 #[derive(Debug, Clone)]
-pub struct LuaModuleLua(pub rockspec::build::backend::Module);
+pub struct LuaModuleLua(pub lua::Module);
 
 impl Typed for LuaModuleLua {
     fn ty() -> Type {
@@ -417,9 +417,7 @@ impl IntoLua for LuaModuleLua {
 impl FromLua for LuaModuleLua {
     fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
         let s = String::from_lua(value, lua)?;
-        Ok(LuaModuleLua(
-            rockspec::build::backend::Module::from_str(&s).into_lua_err()?,
-        ))
+        Ok(LuaModuleLua(lua::Module::from_str(&s).into_lua_err()?))
     }
 }
 

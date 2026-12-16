@@ -17,7 +17,7 @@ use url::Url;
 use crate::{
     config::Config,
     lockfile::{OptState, PinnedState, RemotePackageSourceUrl},
-    rockspec,
+    lua, rockspec,
     rockspec::lua_dependency,
     wally,
 };
@@ -308,10 +308,7 @@ pub enum IndexError {
 
 fn modules_from_zip(
     bytes: &[u8],
-) -> Result<
-    HashMap<rockspec::build::backend::Module, rockspec::build::backend::ModuleSpec>,
-    ModulesError,
-> {
+) -> Result<HashMap<lua::Module, rockspec::build::backend::ModuleSpec>, ModulesError> {
     let mut archive = zip::ZipArchive::new(io::Cursor::new(bytes))?;
     let mut modules = HashMap::new();
     for index in 0..archive.len() {
@@ -345,9 +342,7 @@ fn is_test_file(path: &Path) -> bool {
         .is_some_and(|stem| stem.ends_with(".test") || stem.ends_with(".spec"))
 }
 
-fn lua_module_from_entry(
-    path: &Path,
-) -> Result<rockspec::build::backend::Module, rockspec::build::backend::ParseLuaModuleError> {
+fn lua_module_from_entry(path: &Path) -> Result<lua::Module, lua::module::ParseError> {
     let stripped: PathBuf = match path.components().next() {
         Some(component)
             if matches!(component.as_os_str().to_str(), Some("src" | "lua" | "lib")) =>
@@ -362,16 +357,14 @@ fn lua_module_from_entry(
     {
         let mut file = stripped;
         file.set_extension("");
-        rockspec::build::backend::Module::from_pathbuf(file)
+        lua::Module::from_pathbuf(file)
     } else {
-        let mut module = rockspec::build::backend::Module::from_pathbuf(stripped.to_path_buf())?;
+        let mut module = lua::Module::from_pathbuf(stripped.to_path_buf())?;
         if matches!(
             stripped.file_name().and_then(|name| name.to_str()),
             Some("init.lua" | "init.luau")
         ) {
-            module = module.join(unsafe {
-                &rockspec::build::backend::Module::from_str("init").unwrap_unchecked()
-            });
+            module = module.join(unsafe { &lua::Module::from_str("init").unwrap_unchecked() });
         }
         Ok(module)
     }
@@ -382,7 +375,7 @@ pub enum ModulesError {
     #[error("failed to read package contents archive")]
     Zip(#[from] zip::result::ZipError),
     #[error("invalid module path in package contents")]
-    Module(#[from] rockspec::build::backend::ParseLuaModuleError),
+    Module(#[from] lua::module::ParseError),
 }
 
 #[cfg(test)]
@@ -556,7 +549,7 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["bar.baz", "foo", "init", "sub.init"]);
         assert_eq!(
-            modules.get(&rockspec::build::backend::Module::from_str("foo").unwrap()),
+            modules.get(&lua::Module::from_str("foo").unwrap()),
             Some(&rockspec::build::backend::ModuleSpec::SourcePath(
                 "src/foo.luau".into()
             ))

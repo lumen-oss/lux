@@ -1,12 +1,12 @@
 use clap::Args;
 use lux_lib::package;
-use lux_lib::{config::Config, rockspec, which};
+use lux_lib::{config::Config, lua, which};
 use miette::Result;
 
 #[derive(Args)]
 pub struct Which {
     /// The module to search for.
-    module: rockspec::build::backend::Module,
+    module: lua::Module,
     /// Only search in these packages.
     packages: Option<Vec<package::Req>>,
 }

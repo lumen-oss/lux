@@ -51,7 +51,7 @@ if no C compiler was found, run `lx debug toolchains` to verify your build tools
 pub(crate) struct Compiler<'a> {
     data: &'a rockspec::build::backend::ModulePaths,
     source_dir: &'a Path,
-    target_module: &'a rockspec::build::backend::Module,
+    target_module: &'a lua::Module,
     target_dir: &'a Path,
     lua: &'a lua::Installation,
     external_dependencies: &'a HashMap<String, ExternalDependencyInfo>,

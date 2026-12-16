@@ -3,10 +3,12 @@
 pub mod binary;
 pub mod detect;
 pub mod installation;
+pub mod module;
 pub mod version;
 
 pub use binary::Binary;
 pub use installation::Installation;
+pub use module::Module;
 pub use version::Version;
 
 use tokio::runtime::{Builder, Runtime};
