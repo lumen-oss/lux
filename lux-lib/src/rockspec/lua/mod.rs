@@ -83,7 +83,15 @@ impl Error {
             .strip_prefix("invalid rockspec field '")
             .and_then(|rest| rest.split('\'').next())
             .map(|f| f.to_owned());
-        let err_span = field.as_deref().and_then(|field| {
+        Self::execution_error(msg, field.as_deref(), rockspec_content)
+    }
+
+    fn from_parse(error: ParseLuaRockspecFieldError, rockspec_content: &str) -> Self {
+        Self::execution_error(error.to_string(), Some(error.field()), rockspec_content)
+    }
+
+    fn execution_error(message: String, field: Option<&str>, rockspec_content: &str) -> Self {
+        let err_span = field.and_then(|field| {
             let span = find_key_span(rockspec_content, field);
             if span.is_empty() {
                 None
@@ -92,7 +100,7 @@ impl Error {
             }
         });
         Error::ExecutionError {
-            cause: Box::new(msg),
+            cause: Box::new(message),
             content: NamedSource::new("rockspec", rockspec_content.to_string()),
             pkg_span: find_value_span(rockspec_content, "package"),
             err_span,
@@ -121,6 +129,16 @@ Failed to parse a table field: {source}"#
     },
     #[error("invalid rockspec field '{field}'. expected a table, but got: {invalid_type}")]
     NotATable { field: String, invalid_type: String },
+}
+
+impl ParseLuaRockspecFieldError {
+    fn field(&self) -> &str {
+        match self {
+            Self::Deserialize { field, .. }
+            | Self::DeserializeTable { field, .. }
+            | Self::NotATable { field, .. } => field,
+        }
+    }
 }
 
 /// RockSpec for a local rock installation, deserialized from a `.rockspec` file
@@ -181,6 +199,197 @@ impl<'gc> HasRockspecKey<'gc> for ottavino::Table<'gc> {
     }
 }
 
+fn field_error(field: &str, err: impl std::fmt::Display) -> ParseLuaRockspecFieldError {
+    ParseLuaRockspecFieldError::Deserialize {
+        field: field.to_string(),
+        source: Box::new(
+            <ottavino_util::serde::de::Error as serde::de::Error>::custom(err.to_string()),
+        ),
+    }
+}
+
+fn strip_lua(
+    dependencies: PerPlatform<Vec<lua_dependency::Spec>>,
+) -> PerPlatform<Vec<lua_dependency::Spec>> {
+    dependencies.map(|deps| {
+        deps.iter()
+            .filter(|dep| dep.name().to_string() != "lua")
+            .cloned()
+            .collect()
+    })
+}
+
+struct DecodedLocal {
+    format: Option<Format>,
+    package: package::Name,
+    version: package::Version,
+    description: description::Spec,
+    supported_platforms: platform::Support,
+    dependencies: platform::WithOverrides<Vec<lua_dependency::Spec>>,
+    build_dependencies: platform::WithOverrides<Vec<lua_dependency::Spec>>,
+    external_dependencies: platform::WithOverrides<HashMap<String, external_dependency::Spec>>,
+    test_dependencies: platform::WithOverrides<Vec<lua_dependency::Spec>>,
+    build: platform::WithOverrides<build::internal::Spec>,
+    test: platform::WithOverrides<test::internal::Spec>,
+    deploy: platform::WithOverrides<deploy::Spec>,
+    source: Option<platform::WithOverrides<source::internal::Spec>>,
+}
+
+fn decode_globals(ctx: ottavino::Context<'_>) -> Result<DecodedLocal, ParseLuaRockspecFieldError> {
+    let globals = ctx.globals();
+    Ok(DecodedLocal {
+        format: globals.get_rockspec_key(ctx, "rockspec_format")?,
+        package: globals.get_rockspec_key(ctx, "package")?,
+        version: globals.get_rockspec_key(ctx, "version")?,
+        description: parse_lua_tbl_or_default(ctx, "description")?,
+        supported_platforms: parse_lua_tbl_or_default(ctx, "supported_platforms")?,
+        dependencies: globals.get_rockspec_key(ctx, "dependencies")?,
+        build_dependencies: globals.get_rockspec_key(ctx, "build_dependencies")?,
+        external_dependencies: globals.get_rockspec_key(ctx, "external_dependencies")?,
+        test_dependencies: globals.get_rockspec_key(ctx, "test_dependencies")?,
+        build: globals.get_rockspec_key(ctx, "build")?,
+        test: globals.get_rockspec_key(ctx, "test")?,
+        deploy: globals.get_rockspec_key(ctx, "deploy")?,
+        source: match globals.get_value(ctx, "source") {
+            ottavino::Value::Nil => None,
+            _ => Some(globals.get_rockspec_key(ctx, "source")?),
+        },
+    })
+}
+
+fn execute_rockspec<T>(
+    rockspec_content: &str,
+    decode: impl for<'gc> FnOnce(ottavino::Context<'gc>) -> Result<T, ParseLuaRockspecFieldError>,
+) -> Result<Result<T, Error>, ottavino::ExternError> {
+    let mut lua = ottavino::Lua::core();
+
+    lua.try_enter(|ctx| {
+        let closure = Closure::load(ctx, None, rockspec_content.as_bytes())?;
+
+        let executor = Executor::start(ctx, closure.into(), ());
+
+        let output = executor.step(ctx, &mut Fuel::with(ROCKSPEC_FUEL_LIMIT))?;
+
+        if !output {
+            return Ok(Err(Error::FuelLimitExceeded));
+        }
+
+        let decoded = decode(ctx)?;
+        Ok(Ok(decoded))
+    })
+}
+
+fn resolve_field<T>(
+    field: &'static str,
+    value: platform::WithOverrides<T>,
+) -> Result<PerPlatform<T>, ParseLuaRockspecFieldError>
+where
+    T: platform::PartialOverride + Clone + Default,
+{
+    value.resolve().map_err(|err| field_error(field, err))
+}
+
+fn convert_field<T, U, E>(
+    field: &'static str,
+    value: PerPlatform<T>,
+    convert: impl Fn(&T) -> Result<U, E>,
+) -> Result<PerPlatform<U>, ParseLuaRockspecFieldError>
+where
+    E: std::error::Error,
+{
+    value
+        .map(convert)
+        .transpose()
+        .map_err(|err| field_error(field, err))
+}
+
+fn version_requirement(
+    dependencies: &PerPlatform<Vec<lua_dependency::Spec>>,
+) -> package::VersionReq {
+    dependencies
+        .current_platform()
+        .iter()
+        .find(|dep| dep.name().to_string() == "lua")
+        .cloned()
+        .map(|dep| dep.version_req().clone())
+        .unwrap_or(package::VersionReq::Any)
+}
+
+impl DecodedLocal {
+    fn convert(
+        self,
+        project_root: PathBuf,
+        raw_content: String,
+    ) -> Result<Local, ParseLuaRockspecFieldError> {
+        let dependencies = resolve_field("dependencies", self.dependencies)?;
+        let build_dependencies = resolve_field("build_dependencies", self.build_dependencies)?;
+        let external_dependencies =
+            resolve_field("external_dependencies", self.external_dependencies)?;
+        let test_dependencies = resolve_field("test_dependencies", self.test_dependencies)?;
+        let build = resolve_field("build", self.build)?;
+        let test = resolve_field("test", self.test)?;
+        let deploy = resolve_field("deploy", self.deploy)?;
+        let source = self
+            .source
+            .map(|field| resolve_field("source", field))
+            .transpose()?;
+
+        let lua = version_requirement(&dependencies);
+        let build = convert_field("build", build, |spec| {
+            build::Spec::from_internal_spec(spec.clone())
+        })?;
+        let test = convert_field("test", test, |spec| test::Spec::try_from(spec.clone()))?;
+        let source = match source {
+            Some(source) => convert_field("source", source, |spec| {
+                source::Remote::try_from(spec.clone())
+            })?,
+            None => PerPlatform::new(source::Spec::File(project_root).into()),
+        };
+        Ok(Local {
+            format: self.format,
+            package: self.package,
+            version: self.version,
+            description: self.description,
+            supported_platforms: self.supported_platforms,
+            lua,
+            dependencies: strip_lua(dependencies),
+            build_dependencies: strip_lua(build_dependencies),
+            external_dependencies,
+            test_dependencies: strip_lua(test_dependencies),
+            build,
+            test,
+            deploy,
+            source,
+            raw_content,
+        })
+    }
+}
+
+fn validate_copy_directories(rockspec: &Local) -> Result<(), Error> {
+    let rockspec_file_name = format!("{}-{}.rockspec", rockspec.package(), rockspec.version());
+
+    if rockspec
+        .build()
+        .default
+        .copy_directories
+        .contains(&PathBuf::from(&rockspec_file_name))
+    {
+        return Err(Error::CopyDirectoriesContainRockspecName(None));
+    }
+
+    for (platform, build_override) in &rockspec.build().per_platform {
+        if build_override
+            .copy_directories
+            .contains(&PathBuf::from(&rockspec_file_name))
+        {
+            return Err(Error::CopyDirectoriesContainRockspecName(Some(
+                platform.to_string(),
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Local {
     /// Builds a [`Local`] from an already-parsed project.
     pub(crate) fn from_project_toml(project: &super::toml::Local, raw_content: String) -> Self {
@@ -215,107 +424,12 @@ impl Local {
     }
 
     pub fn new(rockspec_content: &str, project_root: PathBuf) -> Result<Self, Error> {
-        let mut lua = ottavino::Lua::core();
-
-        let rockspec = lua
-            .try_enter(|ctx| {
-                let closure = Closure::load(ctx, None, rockspec_content.as_bytes())?;
-
-                let executor = Executor::start(ctx, closure.into(), ());
-
-                let output = executor.step(ctx, &mut Fuel::with(ROCKSPEC_FUEL_LIMIT))?;
-
-                if !output {
-                    return Ok(Err(Error::FuelLimitExceeded));
-                }
-
-                let globals = ctx.globals();
-
-                let dependencies: PerPlatform<Vec<lua_dependency::Spec>> =
-                    globals.get_rockspec_key(ctx, "dependencies")?;
-
-                let lua_version_req = dependencies
-                    .current_platform()
-                    .iter()
-                    .find(|dep| dep.name().to_string() == "lua")
-                    .cloned()
-                    .map(|dep| dep.version_req().clone())
-                    .unwrap_or(package::VersionReq::Any);
-
-                fn strip_lua(
-                    dependencies: PerPlatform<Vec<lua_dependency::Spec>>,
-                ) -> PerPlatform<Vec<lua_dependency::Spec>> {
-                    dependencies.map(|deps| {
-                        deps.iter()
-                            .filter(|dep| dep.name().to_string() != "lua")
-                            .cloned()
-                            .collect()
-                    })
-                }
-
-                let build_dependencies: PerPlatform<Vec<lua_dependency::Spec>> =
-                    globals.get_rockspec_key(ctx, "build_dependencies")?;
-
-                let test_dependencies: PerPlatform<Vec<lua_dependency::Spec>> =
-                    globals.get_rockspec_key(ctx, "test_dependencies")?;
-
-                let source: PerPlatform<source::Remote> = match globals.get_value(ctx, "source") {
-                    ottavino::Value::Nil => {
-                        PerPlatform::new(source::Spec::File(project_root).into())
-                    }
-                    value => from_value(value).map_err(|source| {
-                        ParseLuaRockspecFieldError::Deserialize {
-                            field: "source".into(),
-                            source: Box::new(source),
-                        }
-                    })?,
-                };
-
-                let rockspec = Local {
-                    format: globals.get_rockspec_key(ctx, "rockspec_format")?,
-                    package: globals.get_rockspec_key(ctx, "package")?,
-                    version: globals.get_rockspec_key(ctx, "version")?,
-                    description: parse_lua_tbl_or_default(ctx, "description")?,
-                    supported_platforms: parse_lua_tbl_or_default(ctx, "supported_platforms")?,
-                    lua: lua_version_req,
-                    dependencies: strip_lua(dependencies),
-                    build_dependencies: strip_lua(build_dependencies),
-                    test_dependencies: strip_lua(test_dependencies),
-                    external_dependencies: globals
-                        .get_rockspec_key(ctx, "external_dependencies")?,
-                    build: globals.get_rockspec_key(ctx, "build")?,
-                    test: globals.get_rockspec_key(ctx, "test")?,
-                    deploy: globals.get_rockspec_key(ctx, "deploy")?,
-                    raw_content: rockspec_content.into(),
-
-                    source,
-                };
-
-                Ok(Ok(rockspec))
-            })
+        let decoded = execute_rockspec(rockspec_content, decode_globals)
             .map_err(|cause| Error::from_ottavino(cause, rockspec_content))??;
-
-        let rockspec_file_name = format!("{}-{}.rockspec", rockspec.package(), rockspec.version());
-
-        if rockspec
-            .build()
-            .default
-            .copy_directories
-            .contains(&PathBuf::from(&rockspec_file_name))
-        {
-            return Err(Error::CopyDirectoriesContainRockspecName(None));
-        }
-
-        for (platform, build_override) in &rockspec.build().per_platform {
-            if build_override
-                .copy_directories
-                .contains(&PathBuf::from(&rockspec_file_name))
-            {
-                return Err(Error::CopyDirectoriesContainRockspecName(Some(
-                    platform.to_string(),
-                )));
-            }
-        }
+        let rockspec = decoded
+            .convert(project_root, rockspec_content.into())
+            .map_err(|err| Error::from_parse(err, rockspec_content))?;
+        validate_copy_directories(&rockspec)?;
         Ok(rockspec)
     }
 }
@@ -414,31 +528,20 @@ pub struct Remote {
 
 impl Remote {
     pub fn new(rockspec_content: &str) -> Result<Self, Error> {
-        let mut lua = ottavino::Lua::core();
-
-        let source = lua
-            .try_enter(|ctx| {
-                let closure = Closure::load(ctx, None, rockspec_content.as_bytes())?;
-
-                let executor = Executor::start(ctx, closure.into(), ());
-
-                let output = executor.step(ctx, &mut Fuel::with(ROCKSPEC_FUEL_LIMIT))?;
-
-                if !output {
-                    return Ok(Err(Error::FuelLimitExceeded));
-                }
-
-                let globals = ctx.globals();
-
-                let source: PerPlatform<source::Remote> =
-                    globals.get_rockspec_key(ctx, "source")?;
-
-                Ok(Ok(source))
+        let source = execute_rockspec(rockspec_content, |ctx| {
+            let field = ctx
+                .globals()
+                .get_rockspec_key::<platform::WithOverrides<source::internal::Spec>>(
+                    ctx, "source",
+                )?;
+            let source = resolve_field("source", field)?;
+            convert_field("source", source, |spec| {
+                source::Remote::try_from(spec.clone())
             })
-            .map_err(|cause| Error::from_ottavino(cause, rockspec_content))??;
+        })
+        .map_err(|cause| Error::from_ottavino(cause, rockspec_content))??;
 
         Ok(Remote {
-            // NOTE: Calling this outside of `lua.try_enter` reduces error message repetition
             local: Local::new(rockspec_content, PathBuf::new())?,
             source,
         })

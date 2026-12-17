@@ -4,7 +4,7 @@ use super::super::platform;
 use super::super::platform::PartialOverride;
 
 use super::backend::builtin::internal::{
-    ModulePathsMissingSources, ModuleSpec, ModuleSpecAmbiguousPlatformOverride,
+    AmbiguousOverrideError, ModulePathsMissingSources, ModuleSpec,
 };
 use super::backend::ParseLuaModuleError;
 use super::*;
@@ -26,6 +26,9 @@ pub enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     ParseLuaModuleError(#[from] ParseLuaModuleError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    AmbiguousOverride(#[from] AmbiguousOverrideError),
 }
 
 #[derive(Debug, PartialEq, Deserialize, Default, Clone, lux_macros::AsLuaKV)]
@@ -321,29 +324,17 @@ location = "libs/tree-sitter-haskell"
 }
 
 impl platform::PartialOverride for Spec {
-    type Err = ModuleSpecAmbiguousPlatformOverride;
+    type Err = Error;
 
     fn apply_overrides(&self, override_spec: &Self) -> Result<Self, Self::Err> {
-        override_build_spec_internal(self, override_spec)
-    }
-}
-
-impl platform::Overridable for Spec {
-    type Err = Infallible;
-
-    fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-    where
-        T: platform::Overridable,
-        T: Default,
-    {
-        Ok(PerPlatform::default())
+        override_build_spec_internal(self, override_spec).map_err(Into::into)
     }
 }
 
 fn override_build_spec_internal(
     base: &Spec,
     override_spec: &Spec,
-) -> Result<Spec, ModuleSpecAmbiguousPlatformOverride> {
+) -> Result<Spec, AmbiguousOverrideError> {
     Ok(Spec {
         build_type: override_opt(&override_spec.build_type, &base.build_type),
         builtin_spec: match (
@@ -357,7 +348,7 @@ fn override_build_spec_internal(
                      (k, module_spec_override)|
                      -> Result<
                         HashMap<serde_util::LuaTableKey, ModuleSpec>,
-                        ModuleSpecAmbiguousPlatformOverride,
+                        AmbiguousOverrideError,
                     > {
                         let overridden = match acc.get(&k) {
                             None => module_spec_override,

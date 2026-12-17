@@ -1,9 +1,7 @@
-use itertools::Itertools;
-
 use miette::Diagnostic;
 use serde::{
-    de::{self, DeserializeOwned, IntoDeserializer, Visitor},
-    Deserialize, Deserializer,
+    de::{self, Deserializer},
+    Deserialize,
 };
 use serde_enum_str::{Deserialize_enum_str, Serialize_enum_str};
 use std::{cmp::Ordering, collections::HashMap};
@@ -11,7 +9,15 @@ use strum::IntoEnumIterator;
 use strum_macros::EnumIter;
 use thiserror::Error;
 
-use super::{display, serde_util};
+use super::display;
+
+mod overrides;
+mod per_platform;
+mod spec;
+
+pub use overrides::{Overrides, WithOverrides};
+pub use per_platform::PerPlatform;
+pub use spec::Spec;
 
 /// Identifier by a platform.
 /// The `PartialOrd` instance views more specific platforms as `Greater`
@@ -257,274 +263,6 @@ pub trait PartialOverride: Sized {
     type Err: std::error::Error;
 
     fn apply_overrides(&self, override_val: &Self) -> Result<Self, Self::Err>;
-}
-
-pub trait Overridable: PartialOverride {
-    type Err: std::error::Error;
-
-    fn on_nil<T>() -> Result<PerPlatform<T>, <Self as Overridable>::Err>
-    where
-        T: Overridable,
-        T: Default;
-}
-
-/// Data that that can vary per platform
-#[derive(Clone, Debug, PartialEq)]
-pub struct PerPlatform<T> {
-    /// The base data, applicable if no platform is specified
-    pub(crate) default: T,
-    /// The per-platform override, if present.
-    pub(crate) per_platform: HashMap<Identifier, T>,
-}
-
-impl<T> PerPlatform<T> {
-    pub(crate) fn new(default: T) -> Self {
-        Self {
-            default,
-            per_platform: HashMap::default(),
-        }
-    }
-
-    /// Merge per-platform overrides for the configured build target platform,
-    /// with more specific platform overrides having higher priority.
-    pub fn current_platform(&self) -> &T {
-        self.for_platform_identifier(&target_identifier())
-    }
-
-    fn for_platform_identifier(&self, identifier: &Identifier) -> &T {
-        self.get(identifier)
-    }
-
-    pub fn get(&self, platform: &Identifier) -> &T {
-        self.per_platform.get(platform).unwrap_or(
-            platform
-                .get_subsets()
-                .into_iter()
-                // More specific platforms first.
-                // This is safe because a platform's subsets
-                // can be totally ordered among each other.
-                .sorted_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal))
-                .find(|identifier| self.per_platform.contains_key(identifier))
-                .and_then(|identifier| self.per_platform.get(&identifier))
-                .unwrap_or(&self.default),
-        )
-    }
-
-    pub(crate) fn has_override_for_current_platform(&self) -> bool {
-        let platform = target_identifier();
-        self.per_platform.contains_key(&platform)
-            || platform
-                .get_subsets()
-                .into_iter()
-                .any(|subset| self.per_platform.contains_key(&subset))
-    }
-
-    pub(crate) fn map<U, F>(&self, cb: F) -> PerPlatform<U>
-    where
-        F: Fn(&T) -> U,
-    {
-        PerPlatform {
-            default: cb(&self.default),
-            per_platform: self
-                .per_platform
-                .iter()
-                .map(|(identifier, value)| (identifier.clone(), cb(value)))
-                .collect(),
-        }
-    }
-}
-
-impl<U, E> PerPlatform<Result<U, E>>
-where
-    E: std::error::Error,
-{
-    pub fn transpose(self) -> Result<PerPlatform<U>, E> {
-        Ok(PerPlatform {
-            default: self.default?,
-            per_platform: self
-                .per_platform
-                .into_iter()
-                .map(|(identifier, value)| Ok((identifier, value?)))
-                .try_collect()?,
-        })
-    }
-}
-
-impl<T: Default> Default for PerPlatform<T> {
-    fn default() -> Self {
-        Self {
-            default: T::default(),
-            per_platform: HashMap::default(),
-        }
-    }
-}
-
-struct PerPlatformVisitor<T>(std::marker::PhantomData<T>);
-
-impl<'de, T> Visitor<'de> for PerPlatformVisitor<T>
-where
-    T: DeserializeOwned,
-    T: Overridable,
-    T: Default,
-    T: Clone,
-{
-    type Value = PerPlatform<T>;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a table or nil")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: de::MapAccess<'de>,
-    {
-        use serde_value::Value;
-
-        let mut platforms_val: Option<Value> = None;
-        let mut other_entries: Vec<(Value, Value)> = Vec::new();
-
-        while let Some(key) = map.next_key_seed(serde_util::LuaValueSeed)? {
-            if key == Value::String("platforms".to_string()) {
-                platforms_val = Some(map.next_value_seed(serde_util::LuaValueSeed)?);
-            } else {
-                other_entries.push((key, map.next_value_seed(serde_util::LuaValueSeed)?));
-            }
-        }
-
-        let mut per_platform = match platforms_val {
-            Some(val) => match val {
-                Value::Map(_) => val
-                    .deserialize_into::<HashMap<Identifier, T>>()
-                    .map_err(de::Error::custom)?,
-                Value::Unit => HashMap::default(),
-                val => {
-                    return Err(de::Error::custom(format!(
-                        "Expected platforms to be a table or nil, but got {val:?}",
-                    )))
-                }
-            },
-            None => HashMap::default(),
-        };
-
-        let default = if other_entries.is_empty() {
-            T::default()
-        } else {
-            // Build a Map from remaining entries, then normalise: if all keys are
-            // integers (a Lua sequence), serde_util::normalize_lua_value converts it to a
-            // Value::Seq so downstream struct deserializers work correctly.
-            let obj =
-                serde_util::normalize_lua_value(Value::Map(other_entries.into_iter().collect()));
-            T::deserialize(obj.into_deserializer()).map_err(de::Error::custom)?
-        };
-        apply_per_platform_overrides(&mut per_platform, &default)
-            .map_err(|err: <T as PartialOverride>::Err| de::Error::custom(err.to_string()))?;
-        Ok(PerPlatform {
-            default,
-            per_platform,
-        })
-    }
-
-    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: de::SeqAccess<'de>,
-    {
-        // Any table without explicit keys is considered a sequence in Lua.
-        // Sequences cannot have platform overrides, so we simply deserialize
-        // them as the default value.
-        let default = T::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
-        Ok(PerPlatform::new(default))
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        T::on_nil().map_err(de::Error::custom)
-    }
-
-    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        let s = std::str::from_utf8(v).map_err(de::Error::custom)?;
-        self.visit_str(s)
-    }
-
-    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        self.visit_bytes(&v)
-    }
-
-    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        let default = T::deserialize(v.into_deserializer())?;
-        Ok(PerPlatform::new(default))
-    }
-}
-
-impl<'de, T> Deserialize<'de> for PerPlatform<T>
-where
-    T: DeserializeOwned,
-    T: Overridable,
-    T: Default,
-    T: Clone,
-{
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(PerPlatformVisitor(std::marker::PhantomData))
-    }
-}
-
-/// Deserializes a Lua value into a `PerPlatform<T>` through a proxy representation `G`. This is
-/// useful when `T` cannot be directly deserialized from a flexible format like Lua, but can be
-/// constructed from a simpler type `G`.
-pub(crate) fn per_platform_from_intermediate<'de, D, I, T>(
-    deserializer: D,
-) -> Result<PerPlatform<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    I: Overridable<Err: ToString>,
-    I: DeserializeOwned,
-    I: Default,
-    I: Clone,
-    T: TryFrom<I, Error: ToString>,
-{
-    PerPlatform::<I>::deserialize(deserializer)?
-        .map(|internal| {
-            T::try_from(internal.clone()).map_err(|err| serde::de::Error::custom(err.to_string()))
-        })
-        .transpose()
-}
-
-fn apply_per_platform_overrides<T>(
-    per_platform: &mut HashMap<Identifier, T>,
-    base: &T,
-) -> Result<(), T::Err>
-where
-    T: PartialOverride,
-    T: Clone,
-{
-    let per_platform_raw = per_platform.clone();
-    for (platform, overrides) in per_platform.clone() {
-        // Add base values for each platform
-        let overridden = base.apply_overrides(&overrides)?;
-        per_platform.insert(platform, overridden);
-    }
-    for (platform, overrides) in per_platform_raw {
-        // Add extended platform dependencies (without base deps) for each platform
-        for extended_platform in &platform.get_extended_platforms() {
-            if let Some(extended_overrides) = per_platform.get(extended_platform) {
-                per_platform.insert(
-                    extended_platform.to_owned(),
-                    extended_overrides.apply_overrides(&overrides)?,
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

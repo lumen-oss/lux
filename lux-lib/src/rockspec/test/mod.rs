@@ -14,11 +14,8 @@ use crate::lua;
 use crate::{
     config::{self, Config},
     project::Project,
-    rockspec::platform::per_platform_from_intermediate,
     rockspec::Rockspec,
 };
-
-use super::PerPlatform;
 
 #[cfg(target_family = "unix")]
 const NLUA_EXE: &str = "nlua";
@@ -323,18 +320,6 @@ pub(crate) mod internal {
         }
     }
 
-    impl platform::Overridable for Spec {
-        type Err = Infallible;
-
-        fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-        where
-            T: platform::Overridable,
-            T: Default,
-        {
-            Ok(PerPlatform::default())
-        }
-    }
-
     fn override_opt<T: Clone>(override_opt: &Option<T>, base: &Option<T>) -> Option<T> {
         match override_opt.clone() {
             override_val @ Some(_) => override_val,
@@ -370,14 +355,6 @@ pub(crate) mod internal {
             Ok(test_spec)
         }
     }
-    impl<'de> Deserialize<'de> for PerPlatform<super::Spec> {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            per_platform_from_intermediate::<_, Spec, _>(deserializer)
-        }
-    }
     impl<'de> Deserialize<'de> for super::Spec {
         fn deserialize<D>(deserializer: D) -> Result<super::Spec, D::Error>
         where
@@ -396,6 +373,7 @@ mod tests {
     use ottavino_util::serde::from_value;
 
     use super::*;
+    use crate::rockspec::PerPlatform;
 
     fn exec_lua<T: serde::de::DeserializeOwned>(
         code: &str,
@@ -409,20 +387,30 @@ mod tests {
         })
     }
 
+    fn parse_test_spec(code: &str) -> Result<PerPlatform<Spec>, String> {
+        let field: platform::WithOverrides<super::internal::Spec> =
+            exec_lua(code, "test").map_err(|err| err.to_string())?;
+        let resolved = field.resolve().map_err(|err| err.to_string())?;
+        resolved
+            .map(|internal| Spec::try_from(internal.clone()))
+            .transpose()
+            .map_err(|err| err.to_string())
+    }
+
     #[tokio::test]
     pub async fn test_spec_from_lua() {
         let lua_content = "
         test = {\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert!(matches!(test_spec.default, Spec::AutoDetect));
         let lua_content = "
         test = {\n
             type = 'busted',\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(test_spec.default, Spec::Busted(Busted::default()));
         let lua_content = "
         test = {\n
@@ -430,7 +418,7 @@ mod tests {
             flags = { 'foo', 'bar' },\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(
             test_spec.default,
             Spec::Busted(Busted {
@@ -442,7 +430,7 @@ mod tests {
             type = 'command',\n
         }\n
         ";
-        let result: Result<PerPlatform<Spec>, _> = exec_lua(lua_content, "test");
+        let result = parse_test_spec(lua_content);
         let _err = result.unwrap_err();
         let lua_content = "
         test = {\n
@@ -451,7 +439,7 @@ mod tests {
             script = 'bar',\n
         }\n
         ";
-        let result: Result<PerPlatform<Spec>, _> = exec_lua(lua_content, "test");
+        let result = parse_test_spec(lua_content);
         let _err = result.unwrap_err();
         let lua_content = "
         test = {\n
@@ -460,7 +448,7 @@ mod tests {
             flags = { 'foo', 'bar' },\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(
             test_spec.default,
             Spec::Command(Command {
@@ -475,7 +463,7 @@ mod tests {
             flags = { 'foo', 'bar' },\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(
             test_spec.default,
             Spec::Script(LuaScript {
@@ -498,7 +486,7 @@ mod tests {
             },\n
         }\n
         ";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(
             test_spec.default,
             Spec::Command(Command {
@@ -542,7 +530,7 @@ mod tests {
         test = {\n
             type = 'busted-nlua',\n
         }";
-        let test_spec: PerPlatform<Spec> = exec_lua(lua_content, "test").unwrap();
+        let test_spec = parse_test_spec(lua_content).unwrap();
         assert_eq!(
             test_spec.default,
             Spec::BustedNlua(Busted { flags: Vec::new() })
