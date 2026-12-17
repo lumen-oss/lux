@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.55.11](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.10...lux-lsp-v0.55.11) `lux-lsp` - 2026-12-17
+
+### Other
+- update Cargo.lock dependencies
+
 ## [0.55.9](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.8...lux-lsp-v0.55.9) `lux-lsp` - 2026-12-14
 
 ### Other
