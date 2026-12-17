@@ -24,6 +24,7 @@ pub use spec::Spec;
 #[derive(Deserialize_enum_str, Serialize_enum_str, PartialEq, Eq, Hash, Debug, Clone, EnumIter)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[non_exhaustive]
 pub enum Identifier {
     // TODO: Add undocumented platform identifiers from luarocks codebase?
     Unix,
@@ -86,6 +87,20 @@ fn target_identifier() -> Identifier {
 }
 
 impl Identifier {
+    pub(crate) fn is_target(&self) -> bool {
+        matches!(
+            self,
+            Self::Unix | Self::Windows | Self::Linux | Self::MacOSX | Self::FreeBSD | Self::Cygwin
+        )
+    }
+
+    pub(crate) fn is_unix_family(&self) -> bool {
+        matches!(
+            self,
+            Self::Unix | Self::Cygwin | Self::MacOSX | Self::Linux | Self::FreeBSD
+        )
+    }
+
     /// Get identifiers that are a subset of this identifier.
     /// For example, Unix is a subset of Linux
     pub fn get_subsets(&self) -> Vec<Self> {

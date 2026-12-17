@@ -1,16 +1,15 @@
 use bon::Builder;
 use miette::Diagnostic;
+use strum::IntoEnumIterator;
 use thiserror::Error;
 
 use crate::{
     config::Config,
-    drivers::sync::{self, gather_dependencies, DependencyKind},
+    drivers::sync,
     package::db::{self, PackageDB},
-    pipeline::{
-        emit_lockfile::LockfileHandle,
-        materialise::{Error as MaterialiseError, Materialise},
-        resolve::{self, ResolvePackageDependencies},
-    },
+    pipeline::resolve,
+    project::lockfile::platform::resolve_platform_locks,
+    rockspec::platform,
     workspace::{self, Workspace},
 };
 
@@ -38,39 +37,27 @@ async fn generate_lockfile(args: GenerateLockfile<'_>) -> Result<(), Error> {
 
     let members = workspace.member_names()?;
     let package_db = PackageDB::open(config, workspace).await?;
-
-    let resolve = ResolvePackageDependencies::new(package_db, config)
-        .packages(gather_dependencies(
-            workspace,
-            DependencyKind::Regular,
-            &members,
-        )?)
-        .build_packages(gather_dependencies(
-            workspace,
-            DependencyKind::Build,
-            &members,
-        )?)
-        .test_packages(gather_dependencies(
-            workspace,
-            DependencyKind::Test,
-            &members,
-        )?);
-
-    let resolved = resolve.resolve().await?;
-    let artifacts = Materialise::new(config)
-        .resolved(resolved)
-        .materialise()
-        .await?;
-
-    let handle = LockfileHandle::from_artifacts(&artifacts);
-
     let mut lockfile = workspace.lockfile()?.write_guard();
-    handle.commit(&mut lockfile);
+    let sections = resolve_platform_locks(
+        config,
+        workspace,
+        package_db,
+        platform::Identifier::iter().filter(platform::Identifier::is_target),
+        &members,
+        Some(&members),
+    )
+    .await?;
+    for (section, locks) in sections {
+        if let Some(locks) = locks {
+            lockfile.set_section_locks(&section, locks);
+        }
+    }
 
     Ok(())
 }
 
 #[derive(Error, Debug, Diagnostic)]
+#[non_exhaustive]
 pub enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -84,9 +71,6 @@ pub enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Resolve(#[from] resolve::Error),
-    #[error(transparent)]
-    #[diagnostic(transparent)]
-    Materialise(#[from] MaterialiseError),
 }
 
 impl From<sync::Error> for Error {
