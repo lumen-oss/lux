@@ -9,7 +9,8 @@
 }:
 assert lib.assertMsg ((lockFile == null) != (lockFileContents == null)) ''
   importLuxLock: Either `lockFile` or `lockFileContents` must be set.
-''; let
+'';
+let
   lockContents =
     if lockFile != null
     then builtins.readFile lockFile

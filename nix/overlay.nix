@@ -140,7 +140,9 @@
       buildInputs = commonArgs.buildInputs;
     });
 
-  lux-deps = {release ? true}:
+  lux-deps = {
+    release ? true,
+  }:
     craneLib.buildDepsOnly (commonArgs
       // {
         pname = "lux";
@@ -162,7 +164,9 @@
         buildInputs = commonArgs.buildInputs;
       });
 
-  individualCrateArgs = args @ {release ? true}:
+  individualCrateArgs = args @ {
+    release ? true,
+  }:
     commonArgs
     // {
       env =
