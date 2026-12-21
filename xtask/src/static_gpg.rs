@@ -59,7 +59,7 @@ const GPGME: Dependency = Dependency {
     library: "gpgme",
     version: GPGME_VERSION,
     sha256: GPGME_SRI,
-    configure_args: &["--disable-languages"],
+    configure_args: &["--disable-languages", "--disable-linux-getdents"],
 };
 
 fn dependencies() -> &'static [Dependency] {
