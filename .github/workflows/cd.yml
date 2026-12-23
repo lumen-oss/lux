@@ -291,10 +291,10 @@ jobs:
 
       - name: Upload lux-lua definitions to release
         uses: svenstaro/upload-release-action@v2
-        if: startsWith(matrix.os, 'ubuntu') && github.event_name == 'release'
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && github.event_name == 'release'
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: target/dist/lux-definitions.d
+          file: target/dist/definitions/*/lux.d.*
           tag: ${{ github.ref }}
           overwrite: true
-          file_glob: false
+          file_glob: true
