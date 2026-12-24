@@ -88,7 +88,7 @@ async fn do_pack(args: Pack) -> Result<PathBuf, Error> {
     let rockspec_content = fs::tokio::read_to_string(layout.rockspec_path()).await?;
     let rockspec = rockspec::lua::Remote::new(&rockspec_content)?;
     let binaries = package_binaries(&tree, &package)?;
-    let suffix = if is_platform_specific(&layout, &binaries, &rockspec) {
+    let suffix = if is_platform_specific(&layout, &binaries, &rockspec)? {
         format!("{}.rock", luarocks::current_platform_luarocks_identifier())
     } else {
         "all.rock".into()
@@ -193,11 +193,18 @@ fn is_platform_specific(
     layout: &RockLayout,
     binaries: &[PathBuf],
     rockspec: &impl Rockspec,
-) -> bool {
-    !binaries.is_empty()
+) -> Result<bool, Error> {
+    Ok(binaries.iter().any(|binary| !has_shebang(binary)?)
         || rockspec.has_current_platform_override()
         || contains_dylib(&layout.lib)
-        || contains_dylib(&layout.etc.join("parser"))
+        || contains_dylib(&layout.etc.join("parser")))
+}
+
+fn has_shebang(path: &Path) -> Result<bool, Error> {
+    let mut file = fs::sync::open(path)?;
+    let mut prefix = [0; 2];
+    let bytes_read = file.read(&mut prefix)?;
+    Ok(bytes_read == prefix.len() && prefix == *b"#!")
 }
 
 fn contains_dylib(dir: &Path) -> bool {
@@ -437,6 +444,8 @@ mod tests {
     fn platform_specific_when_package_has_binaries() {
         let temp = fs::tempfile::tempdir().unwrap();
         let layout = RockLayout::new(temp.path().to_path_buf());
+        let binary = temp.path().join("tool");
+        fs::sync::write(&binary, b"\x7fELF").unwrap();
         let rockspec = rockspec::lua::Remote::new(
             r#"
 package = "foo"
@@ -446,12 +455,26 @@ source = { url = "git+https://example.com/foo" }
         )
         .unwrap();
 
-        assert!(!is_platform_specific(&layout, &[], &rockspec));
-        assert!(is_platform_specific(
-            &layout,
-            &[PathBuf::from("tool")],
-            &rockspec
-        ));
+        assert!(!is_platform_specific(&layout, &[], &rockspec).unwrap());
+        assert!(is_platform_specific(&layout, &[binary], &rockspec).unwrap());
+    }
+
+    #[test]
+    fn scripts_with_shebang_are_not_platform_specific() {
+        let temp = fs::tempfile::tempdir().unwrap();
+        let layout = RockLayout::new(temp.path().to_path_buf());
+        let script = temp.path().join("script");
+        fs::sync::write(&script, b"#!/usr/bin/env lua\nprint('hello')").unwrap();
+        let rockspec = rockspec::lua::Remote::new(
+            r#"
+package = "foo"
+version = "1.0.0-1"
+source = { url = "git+https://example.com/foo" }
+"#,
+        )
+        .unwrap();
+
+        assert!(!is_platform_specific(&layout, &[script], &rockspec).unwrap());
     }
 
     #[test]
