@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 
 use ssri::Integrity;
 
@@ -9,13 +10,13 @@ use crate::rockspec::{self, display::AsLuaKV, Rockspec};
 
 use super::local::Local;
 use super::render;
-use super::Error;
 
 /// The `lux.toml`, after being validated and prepared for upload
 #[derive(Debug)]
 pub struct Remote {
     pub(super) local: Local,
     pub(super) source: rockspec::PerPlatform<rockspec::source::Remote>,
+    pub(super) source_block: rockspec::source::internal::Spec,
 }
 
 impl Remote {
@@ -25,14 +26,52 @@ impl Remote {
         )?)
     }
 
-    fn generate_source(&self) -> Result<rockspec::display::LuaKV, Error> {
-        let lux_toml_dir = &self.local.internal.lux_toml_dir;
-        self.local
-            .internal
-            .source_template
-            .try_generate(lux_toml_dir, &self.local.internal.package, self.version())
-            .map_err(Error::from)
-            .map(|source| source.display_lua())
+    pub(crate) fn to_lua_rockspec_string_with_root(
+        &self,
+        autodetect_root: Option<&Path>,
+    ) -> Result<String, rockspec::Error> {
+        let starter = format!(
+            r#"
+rockspec_format = "{}"
+package = "{}"
+version = "{}""#,
+            self.local.generated_rockspec_format(),
+            self.local.package,
+            self.version()
+        );
+
+        let mut template = Vec::new();
+
+        if let Some(description) = render::description(&self.local.description) {
+            template.push(description);
+        }
+        if let Some(supported_platforms) =
+            render::supported_platforms(&self.local.supported_platforms)
+        {
+            template.push(supported_platforms);
+        }
+        template.push(render::dependencies(&self.local.internal, &self.local.lua));
+        if let Some(build_dependencies) = render::build_dependencies(&self.local.internal) {
+            template.push(build_dependencies);
+        }
+        if let Some(external_dependencies) = render::external_dependencies(&self.local.internal) {
+            template.push(external_dependencies);
+        }
+
+        template.push(self.source_block.display_lua());
+
+        if let Some(deploy) = render::deploy(&self.local.internal) {
+            template.push(deploy);
+        }
+        template.push(render::build_with_optional_project_root(
+            &self.local.internal,
+            autodetect_root,
+        ));
+
+        let assembled = render::assemble_rockspec(starter, template);
+        let formatted = render::format_lua(&assembled);
+        render::validate_generated_lua(&formatted)?;
+        Ok(formatted)
     }
 }
 
@@ -112,46 +151,7 @@ impl Rockspec for Remote {
     }
 
     fn to_lua_remote_rockspec_string(&self) -> Result<String, rockspec::Error> {
-        let lux_toml_dir = &self.local.internal.lux_toml_dir;
-        let starter = format!(
-            r#"
-rockspec_format = "{}"
-package = "{}"
-version = "{}""#,
-            self.local.generated_rockspec_format(),
-            self.local.package,
-            self.version()
-        );
-
-        let mut template = Vec::new();
-
-        if let Some(description) = render::description(&self.local.description) {
-            template.push(description);
-        }
-        if let Some(supported_platforms) =
-            render::supported_platforms(&self.local.supported_platforms)
-        {
-            template.push(supported_platforms);
-        }
-        template.push(render::dependencies(&self.local.internal, &self.local.lua));
-        if let Some(build_dependencies) = render::build_dependencies(&self.local.internal) {
-            template.push(build_dependencies);
-        }
-        if let Some(external_dependencies) = render::external_dependencies(&self.local.internal) {
-            template.push(external_dependencies);
-        }
-
-        template.push(self.generate_source()?);
-
-        if let Some(deploy) = render::deploy(&self.local.internal) {
-            template.push(deploy);
-        }
-        template.push(render::build(&self.local.internal, lux_toml_dir));
-
-        let assembled = render::assemble_rockspec(starter, template);
-        let formatted = render::format_lua(&assembled);
-        render::validate_generated_lua(&formatted)?;
-        Ok(formatted)
+        self.to_lua_rockspec_string_with_root(Some(&self.local.internal.lux_toml_dir))
     }
 }
 
