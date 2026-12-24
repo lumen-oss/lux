@@ -8,6 +8,7 @@ use crate::ROCKSPEC_FUEL_LIMIT;
 use thiserror::Error;
 
 mod gen;
+mod import;
 mod local;
 pub(crate) mod lua_dependency;
 mod partial;
@@ -16,6 +17,7 @@ mod render;
 mod validate;
 
 pub use self::gen::{GenerateSourceError, GenerateVersionError};
+pub use import::{rockspec_to_lux_toml, ImportError};
 pub use local::Local;
 pub use partial::{Partial, RunSpec};
 pub use remote::Remote;
