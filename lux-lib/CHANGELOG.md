@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.1](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.0...lux-lib-v0.79.1) `lux-lib` - 2026-12-24
+
+### Fixed
+- *(pack)* don't treat non-binary scripts as platform-specific ([#2338](https://github.com/lumen-oss/lux/pull/2338))
+
+### Other
+- update luau ([#2319](https://github.com/lumen-oss/lux/pull/2319))
+
 ## [0.79.0](https://github.com/lumen-oss/lux/compare/lux-lib-v0.78.2...lux-lib-v0.79.0) `lux-lib` - 2026-12-14
 
 ### Fixed
