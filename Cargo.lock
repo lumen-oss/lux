@@ -3714,6 +3714,7 @@ dependencies = [
  "chumsky",
  "clap 4.6.7",
  "clean-path",
+ "content_inspector",
  "diffy",
  "dir-diff",
  "directories",
