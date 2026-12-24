@@ -189,15 +189,33 @@ impl<T: Rockspec> RockspecExt for T {
     }
 }
 
+const BINARY_SNIFF_BYTES: u64 = 1024;
+
 fn is_platform_specific(
     layout: &RockLayout,
     binaries: &[PathBuf],
     rockspec: &impl Rockspec,
 ) -> bool {
-    !binaries.is_empty()
-        || rockspec.has_current_platform_override()
+    if rockspec.has_current_platform_override()
         || contains_dylib(&layout.lib)
         || contains_dylib(&layout.etc.join("parser"))
+    {
+        return true;
+    }
+    for path in binaries {
+        if is_binary(path).unwrap_or(true) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_binary(path: &Path) -> Result<bool, Error> {
+    let mut buffer = Vec::with_capacity(BINARY_SNIFF_BYTES as usize);
+    fs::sync::open(path)?
+        .take(BINARY_SNIFF_BYTES)
+        .read_to_end(&mut buffer)?;
+    Ok(content_inspector::inspect(&buffer).is_binary())
 }
 
 fn contains_dylib(dir: &Path) -> bool {
@@ -437,6 +455,8 @@ mod tests {
     fn platform_specific_when_package_has_binaries() {
         let temp = fs::tempfile::tempdir().unwrap();
         let layout = RockLayout::new(temp.path().to_path_buf());
+        let binary = temp.path().join("tool");
+        fs::sync::write(&binary, b"\x7fELF\x02\x01\x01\x00").unwrap();
         let rockspec = rockspec::lua::Remote::new(
             r#"
 package = "foo"
@@ -447,11 +467,33 @@ source = { url = "git+https://example.com/foo" }
         .unwrap();
 
         assert!(!is_platform_specific(&layout, &[], &rockspec));
-        assert!(is_platform_specific(
-            &layout,
-            &[PathBuf::from("tool")],
-            &rockspec
-        ));
+        assert!(is_platform_specific(&layout, &[binary], &rockspec));
+    }
+
+    #[test]
+    fn scripts_are_not_platform_specific() {
+        let temp = fs::tempfile::tempdir().unwrap();
+        let layout = RockLayout::new(temp.path().to_path_buf());
+        let rockspec = rockspec::lua::Remote::new(
+            r#"
+package = "foo"
+version = "1.0.0-1"
+source = { url = "git+https://example.com/foo" }
+"#,
+        )
+        .unwrap();
+
+        let bash_script = temp.path().join("bash-script");
+        fs::sync::write(&bash_script, b"#!/usr/bin/env bash\necho hi\n").unwrap();
+        assert!(!is_platform_specific(&layout, &[bash_script], &rockspec));
+
+        let python_script = temp.path().join("python-script");
+        fs::sync::write(&python_script, b"#!/usr/bin/env python3\nprint('hi')\n").unwrap();
+        assert!(!is_platform_specific(&layout, &[python_script], &rockspec));
+
+        let lua_script = temp.path().join("warna.lua");
+        fs::sync::write(&lua_script, b"print('hi')").unwrap();
+        assert!(!is_platform_specific(&layout, &[lua_script], &rockspec));
     }
 
     #[test]
