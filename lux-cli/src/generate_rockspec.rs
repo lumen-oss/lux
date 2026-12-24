@@ -1,6 +1,8 @@
 use clap::Args;
 use lux_lib::package;
-use lux_lib::{project::Project, rockspec::Rockspec, workspace::Workspace};
+use lux_lib::project::Project;
+use lux_lib::rockspec::toml::{rockspec_from_project, RockspecGenerationOptions};
+use lux_lib::workspace::Workspace;
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
@@ -55,16 +57,18 @@ async fn generate_project_rockspec(
     project: &Project,
     version: Option<&package::Version>,
 ) -> Result<PathBuf> {
-    let toml = project
-        .toml()
-        .into_remote_with_version(version.cloned(), None)?;
-    let rockspec = toml.to_lua_remote_rockspec_string()?;
+    let generated = rockspec_from_project(
+        project,
+        RockspecGenerationOptions {
+            version: version.cloned(),
+            ..Default::default()
+        },
+    )?;
 
-    let path = project
-        .root()
-        .join(format!("{}-{}.rockspec", toml.package(), toml.version()));
-
-    tokio::fs::write(&path, rockspec).await.into_diagnostic()?;
+    let path = project.root().join(&generated.file_name);
+    tokio::fs::write(&path, generated.content)
+        .await
+        .into_diagnostic()?;
 
     Ok(path)
 }
