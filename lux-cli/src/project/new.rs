@@ -1,5 +1,9 @@
 use lux_lib::package;
-use std::{error::Error, path::PathBuf, str::FromStr};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use clap::Args;
 use inquire::{
@@ -8,13 +12,14 @@ use inquire::{
     Confirm, Select, Text,
 };
 use itertools::Itertools;
-use miette::{miette, IntoDiagnostic, Result};
+use miette::{miette, Context, IntoDiagnostic, Result};
 use spdx::LicenseId;
 
 use crate::utils::github_metadata::{self, RepoMetadata};
 use lux_lib::{
     config::Config,
     project::{Project, TOML_FILE_NAME},
+    rockspec::toml::rockspec_to_lux_toml,
 };
 
 // TODO:
@@ -72,6 +77,22 @@ pub struct NewProject {
 
     #[arg(long)]
     main: Option<SourceDirType>,
+
+    /// Import an existing rockspec and convert it to a lux.toml.
+    #[arg(
+        long,
+        value_name = "ROCKSPEC",
+        conflicts_with_all = [
+            "name",
+            "description",
+            "license",
+            "maintainer",
+            "labels",
+            "lua_versions",
+            "main"
+        ]
+    )]
+    import: Option<PathBuf>,
 }
 
 struct NewProjectValidated {
@@ -149,14 +170,14 @@ Supported SPDX license IDs are:
 }
 
 pub async fn write_project_rockspec(cli_flags: NewProject, config: Config) -> Result<()> {
-    let project = Project::from_exact(cli_flags.target.clone())?;
     let render_config = RenderConfig::default_colored()
         .with_prompt_prefix(Styled::new(">").with_fg(inquire::ui::Color::LightGreen));
 
-    // If the project already exists then ask for override confirmation
-    if project.is_some() && (config.no_prompt() || !overwrite_prompt_confirmed(render_config)?) {
-        return Err(miette!("cancelled creation of project (already exists)"));
-    };
+    if let Some(rockspec_path) = &cli_flags.import {
+        return import_rockspec(&cli_flags.target, rockspec_path, &config, render_config);
+    }
+
+    ensure_project_can_be_written(&cli_flags.target, &config, render_config)?;
 
     let validated = match cli_flags {
         // If all parameters are provided then don't bother prompting the user
@@ -169,6 +190,7 @@ pub async fn write_project_rockspec(cli_flags: NewProject, config: Config) -> Re
             name: Some(name),
             license,
             target,
+            import: _,
         } => Ok::<_, miette::Report>(NewProjectValidated {
             description,
             labels,
@@ -191,6 +213,7 @@ pub async fn write_project_rockspec(cli_flags: NewProject, config: Config) -> Re
             maintainer,
             name,
             target,
+            import: _,
         } => {
             eprintln!("Fetching remote repository metadata...");
             let (repo_metadata, is_github_repo) =
@@ -417,6 +440,42 @@ type = "builtin"
     Ok(())
 }
 
+fn import_rockspec(
+    target: &Path,
+    rockspec_path: &Path,
+    config: &Config,
+    render_config: RenderConfig,
+) -> Result<()> {
+    let rockspec = std::fs::read_to_string(rockspec_path).map_err(|err| {
+        miette!(
+            "could not read rockspec '{}': {err}",
+            rockspec_path.display()
+        )
+    })?;
+    let lux_toml = rockspec_to_lux_toml(&rockspec)
+        .wrap_err_with(|| format!("could not import rockspec '{}'", rockspec_path.display()))?;
+
+    ensure_project_can_be_written(target, config, render_config)?;
+
+    std::fs::create_dir_all(target).into_diagnostic()?;
+    std::fs::write(target.join(TOML_FILE_NAME), lux_toml).into_diagnostic()?;
+    println!("All done!");
+    Ok(())
+}
+
+fn ensure_project_can_be_written(
+    target: &Path,
+    config: &Config,
+    render_config: RenderConfig,
+) -> Result<()> {
+    if Project::from_exact(target)?.is_some()
+        && (config.no_prompt() || !overwrite_prompt_confirmed(render_config)?)
+    {
+        return Err(miette!("cancelled creation of project (already exists)"));
+    }
+    Ok(())
+}
+
 fn overwrite_prompt_confirmed<'a>(render_config: RenderConfig<'a>) -> Result<bool> {
     Confirm::new("Target directory already has a project, write anyway?")
         .with_default(false)
@@ -437,6 +496,138 @@ mod test {
         // non-regression for #1612
         assert!(parse_license("EUPL-1.2").is_some());
         assert!(parse_license("agplv3").is_some());
+    }
+
+    fn no_prompt_config() -> Config {
+        lux_lib::config::Builder::new()
+            .unwrap()
+            .no_prompt(Some(true))
+            .build()
+            .unwrap()
+    }
+
+    fn import_args(target: PathBuf, rockspec_path: PathBuf) -> NewProject {
+        NewProject {
+            target,
+            name: None,
+            description: None,
+            license: None,
+            maintainer: None,
+            labels: None,
+            lua_versions: None,
+            main: None,
+            import: Some(rockspec_path),
+        }
+    }
+
+    const ROCKSPEC: &str = r#"
+package = "foo"
+version = "1.0.0-1"
+source = { url = "https://example.com/foo-1.0.0.tar.gz" }
+build = {
+    type = "builtin",
+    modules = { foo = "foo.lua" },
+}
+"#;
+
+    #[tokio::test]
+    async fn test_import_rockspec_writes_only_lux_toml() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let rockspec_path = temp_dir.path().join("foo-1.0.0-1.rockspec");
+        std::fs::write(&rockspec_path, ROCKSPEC).unwrap();
+        let target = temp_dir.path().join("project");
+
+        write_project_rockspec(
+            import_args(target.clone(), rockspec_path.clone()),
+            no_prompt_config(),
+        )
+        .await
+        .unwrap();
+
+        let project = Project::from_exact(&target).unwrap().unwrap();
+        assert_eq!(project.toml().package().to_string(), "foo");
+        assert_eq!(project.toml().version().unwrap().to_string(), "1.0.0-1");
+        assert!(!target.join("src").exists());
+        assert!(!target.join("main.lua").exists());
+        assert_eq!(std::fs::read_to_string(&rockspec_path).unwrap(), ROCKSPEC);
+    }
+
+    #[tokio::test]
+    async fn test_import_invalid_rockspec_does_not_create_target() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let rockspec_path = temp_dir.path().join("foo-1.0.0-1.rockspec");
+        std::fs::write(
+            &rockspec_path,
+            r#"
+package = "foo"
+version = "1.0.0-1"
+source = {
+    url = "https://example.com/foo-1.0.0.tar.gz",
+    md5 = "deadbeef",
+}
+build = { type = "builtin" }
+"#,
+        )
+        .unwrap();
+        let target = temp_dir.path().join("project");
+
+        let error = write_project_rockspec(
+            import_args(target.clone(), rockspec_path),
+            no_prompt_config(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(format!("{error:?}").contains("could not import rockspec"));
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn test_import_refuses_existing_project_without_prompt() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = temp_dir.path().join("project");
+        std::fs::create_dir_all(&target).unwrap();
+        let existing = r#"
+package = "existing"
+version = "0.1.0"
+lua = ">=5.1"
+
+[build]
+type = "builtin"
+"#;
+        std::fs::write(target.join(TOML_FILE_NAME), existing).unwrap();
+        let rockspec_path = temp_dir.path().join("foo-1.0.0-1.rockspec");
+        std::fs::write(&rockspec_path, ROCKSPEC).unwrap();
+
+        let error = write_project_rockspec(
+            import_args(target.clone(), rockspec_path),
+            no_prompt_config(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(format!("{error:?}").contains("already exists"));
+        assert_eq!(
+            std::fs::read_to_string(target.join(TOML_FILE_NAME)).unwrap(),
+            existing
+        );
+    }
+
+    #[test]
+    fn test_import_conflicts_with_metadata_flags() {
+        use crate::Cli;
+        use clap::Parser;
+
+        let result = Cli::try_parse_from([
+            "lx",
+            "new",
+            "project",
+            "--import",
+            "foo.rockspec",
+            "--name",
+            "bar",
+        ]);
+        assert!(result.is_err());
     }
 }
 

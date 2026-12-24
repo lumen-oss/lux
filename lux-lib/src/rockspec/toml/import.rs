@@ -818,20 +818,18 @@ deploy = {{ wrap_bin_scripts = false }}
 
     #[test]
     fn preserves_source_metadata() {
-        let release = format!(
-            r#"
+        let release = r#"
 package = "foo"
 version = "1.0-1"
-source = {{
+source = {
     url = "git+https://github.com/example/foo",
     file = "foo-1.0.tar.gz",
     dir = "foo-1.0",
     tag = "v1.0",
-}}
-build = {{ type = "builtin" }}
-"#
-        );
-        let (toml, _) = import_and_validate(&release);
+}
+build = { type = "builtin" }
+"#;
+        let (toml, _) = import_and_validate(release);
         let parsed: toml::Value = toml::from_str(&toml).unwrap();
         assert_eq!(
             parsed["source"]["url"].as_str(),
