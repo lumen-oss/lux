@@ -199,3 +199,9 @@ impl DerefMut for RockBinaries {
         &mut self.0
     }
 }
+
+impl FromIterator<PathBuf> for RockBinaries {
+    fn from_iter<I: IntoIterator<Item = PathBuf>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}

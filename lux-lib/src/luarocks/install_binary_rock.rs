@@ -136,7 +136,7 @@ where
                     lua: unpack_dir.path().join("lua"),
                     bin: unpack_dir.path().join("bin"),
                 };
-                install_rock_manifest(sources, &layout, &layout.bin).await?;
+                let manifest = install_rock_manifest(sources, &layout, &layout.bin).await?;
                 // rename <name>-<version>.rockspec
                 let rockspec_path =
                     layout
@@ -150,7 +150,7 @@ where
                 self.tree
                     .lockfile()?
                     .write_guard()
-                    .set_binaries(&package, rockspec.binaries());
+                    .set_binaries(&package, manifest.bin.entries.into_keys().collect());
                 Ok(package)
             }
         }
@@ -166,13 +166,12 @@ mod tests {
     use is_executable::IsExecutable;
     use zip::write::SimpleFileOptions;
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "impure_tests"))]
     use crate::luarocks::rock_manifest::RockManifest;
     use crate::{
         config,
         lockfile::{self, OptState, PinnedState},
         lua,
-        operations::download,
+        operations::{download, Pack},
         package,
     };
 
@@ -256,8 +255,12 @@ rockspec_format = "3.0"
 package = "test-binary-bin"
 version = "1.0-1"
 source = { url = "https://example.com/test-binary-bin.zip" }
+build = { type = "builtin" }
 "#;
-        let manifest = r#"rock_manifest = { bin = { mytool = "0" } }"#;
+        let manifest = r#"rock_manifest = {
+    bin = { mytool = "0" },
+    ["test-binary-bin-1.0-1.rockspec"] = "0",
+}"#;
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
@@ -295,7 +298,7 @@ source = { url = "https://example.com/test-binary-bin.zip" }
         let tree = config
             .user_tree(config.lua_version().unwrap().clone())
             .unwrap();
-        BinaryRockInstall::new(
+        let installed = BinaryRockInstall::new(
             &rockspec,
             rockspec.to_locked_package_spec(),
             rock.bytes,
@@ -308,6 +311,61 @@ source = { url = "https://example.com/test-binary-bin.zip" }
         .await
         .unwrap();
         assert!(tree.bin().join("mytool").is_executable());
+        let lockfile = tree.lockfile().unwrap();
+        let binaries = lockfile.binaries(&installed.id()).unwrap();
+        assert!(binaries.contains(&PathBuf::from("mytool")));
+    }
+
+    #[tokio::test]
+    async fn pack_binary_rock_includes_manifest_binaries() {
+        let rock = download::PackedRockBytes {
+            name: "test-binary-bin".into(),
+            version: "1.0-1".parse().unwrap(),
+            bytes: Bytes::from(packed_rock_with_bin()),
+            file_name: "test-binary-bin-1.0-1.all.rock".into(),
+            url: "https://test.org".parse().unwrap(),
+        };
+        let rockspec = download::unpack_rockspec(&rock).await.unwrap();
+        let install_root = TempDir::new().unwrap();
+        let config = config::Builder::new()
+            .unwrap()
+            .user_tree(Some(install_root.to_path_buf()))
+            .build()
+            .unwrap();
+        let tree = config
+            .user_tree(config.lua_version().unwrap().clone())
+            .unwrap();
+        let local_package = BinaryRockInstall::new(
+            &rockspec,
+            rockspec.to_locked_package_spec(),
+            rock.bytes,
+            remote::package::Source::Test,
+            tree::EntryType::Entrypoint,
+            &config,
+            &tree,
+        )
+        .install()
+        .await
+        .unwrap();
+        let pack_dest_dir = TempDir::new().unwrap();
+        let packed_rock = Pack::new(pack_dest_dir.to_path_buf(), tree, local_package)
+            .pack()
+            .await
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&packed_rock).unwrap()).unwrap();
+        let mut bin_content = Vec::new();
+        zip.by_name("bin/mytool")
+            .unwrap()
+            .read_to_end(&mut bin_content)
+            .unwrap();
+        assert_eq!(bin_content.as_slice(), b"#!/bin/sh\necho hi\n");
+        let mut manifest_content = String::new();
+        zip.by_name("rock_manifest")
+            .unwrap()
+            .read_to_string(&mut manifest_content)
+            .unwrap();
+        let manifest = RockManifest::new(&manifest_content).unwrap();
+        assert!(manifest.bin.entries.contains_key(&PathBuf::from("mytool")));
     }
 
     #[tokio::test]

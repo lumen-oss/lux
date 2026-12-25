@@ -104,13 +104,15 @@ async fn install<R: Rockspec, T: InstallTree>(
         lua: luarocks_tree.join("share").join("lua").join(&lua_version),
         bin: luarocks_tree.join("bin"),
     };
-    install_rock_manifest(sources, &layout, &layout.bin).await?;
-    Ok(BuildInfo::default())
+    let manifest = install_rock_manifest(sources, &layout, &layout.bin).await?;
+    Ok(BuildInfo {
+        binaries: manifest.bin.entries.into_keys().collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use crate::rockspec;
 
@@ -210,9 +212,10 @@ rock_manifest = {
         );
         write_file(&package_dir, "unlisted.txt", "not in the manifest");
 
-        install(&rockspec, luarocks_tree.path(), &tree, &package, &config)
+        let info = install(&rockspec, luarocks_tree.path(), &tree, &package, &config)
             .await
             .unwrap();
+        assert_eq!(info.binaries, vec![PathBuf::from("tool")]);
 
         let layout = tree.layout_for(&package);
         assert!(layout.lib.join("test_luarocks_backend.so").is_file());
