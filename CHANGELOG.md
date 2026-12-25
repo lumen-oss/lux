@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.55.12](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.11...lux-lsp-v0.55.12) `lux-lsp` - 2026-12-25
+
+### Other
+- update Cargo.lock dependencies
+
+## [0.79.2](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.1...lux-lib-v0.79.2) `lux-lib` - 2026-12-25
+
+### Fixed
+- *(install)* include auto-detected binaries in rock manifest ([#2344](https://github.com/lumen-oss/lux/pull/2344))
+
+## [0.55.12](https://github.com/lumen-oss/lux/compare/v0.55.11...v0.55.12) `lux-cli` - 2026-12-25
+
+### Fixed
+- *(pack)* package requested name and error if not installed ([#2342](https://github.com/lumen-oss/lux/pull/2342))
+
 ## [0.55.11](https://github.com/lumen-oss/lux/compare/lux-lsp-v0.55.10...lux-lsp-v0.55.11) `lux-lsp` - 2026-12-24
 
 ### Other
