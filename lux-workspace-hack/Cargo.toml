@@ -41,6 +41,7 @@ indexmap-f595c2ba2a3f28df = { package = "indexmap", version = "2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2" }
+parking_lot = { version = "0.12" }
 percent-encoding = { version = "2" }
 predicates = { version = "3" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
@@ -93,6 +94,7 @@ indexmap-f595c2ba2a3f28df = { package = "indexmap", version = "2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2" }
+parking_lot = { version = "0.12" }
 percent-encoding = { version = "2" }
 predicates = { version = "3" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
