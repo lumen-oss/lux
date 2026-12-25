@@ -314,4 +314,71 @@ type = "builtin"
         assert_eq!(generated.file_name, "foo-1.0.0-1.rockspec");
         assert!(generated.content.contains("src/auto.luau"));
     }
+
+    #[test]
+    fn generates_platform_overrides() {
+        let manifest = r#"
+package = "foo"
+version = "1.0.0"
+lua = ">=5.1"
+
+[source]
+url = "https://example.com/foo-1.0.0.tar.gz"
+
+[dependencies]
+base = "1.0"
+
+[build]
+type = "builtin"
+
+[platforms.linux.dependencies]
+linux-dep = "1.0"
+
+[platforms.linux.build.modules]
+native = "native.c"
+
+[platforms.linux.external_dependencies.BAR]
+library = "bar.so"
+
+[platforms.windows.dependencies]
+win-dep = "1.0"
+"#;
+        let generated =
+            rockspec_from_lux_toml(manifest, RockspecGenerationOptions::default()).unwrap();
+        let rockspec = rockspec::lua::Remote::new(&generated.content).unwrap();
+
+        let names = |deps: &Vec<rockspec::lua_dependency::Spec>| {
+            deps.iter()
+                .map(|dep| dep.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let linux_deps = names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Linux),
+        );
+        assert!(linux_deps.contains(&"base".to_string()));
+        assert!(linux_deps.contains(&"linux-dep".to_string()));
+        assert!(!linux_deps.contains(&"win-dep".to_string()));
+
+        let windows_deps = names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Windows),
+        );
+        assert!(windows_deps.contains(&"base".to_string()));
+        assert!(windows_deps.contains(&"win-dep".to_string()));
+
+        let linux_build = rockspec.build().get(&rockspec::platform::Identifier::Linux);
+        let Some(rockspec::build::backend::Spec::Builtin(builtin)) = &linux_build.backend else {
+            panic!("expected builtin backend");
+        };
+        let native: rockspec::build::backend::Module = "native".parse().unwrap();
+        assert!(builtin.modules.contains_key(&native));
+
+        assert!(rockspec
+            .external_dependencies()
+            .get(&rockspec::platform::Identifier::Linux)
+            .contains_key("BAR"));
+    }
 }

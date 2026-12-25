@@ -3,6 +3,7 @@ use lux_lib::rockspec::toml::{
     rockspec_from_lux_toml, rockspec_to_lux_toml, GenerateRockspecError, RockspecGenerationOptions,
     RockspecSource,
 };
+use lux_lib::rockspec::{platform::Identifier, Rockspec};
 
 #[test]
 fn converts_both_directions_through_public_api() {
@@ -10,7 +11,12 @@ fn converts_both_directions_through_public_api() {
 package = "foo"
 version = "1.0.0-1"
 source = { url = "https://example.com/foo-1.0.0.tar.gz" }
-dependencies = { "bar >= 1.0" }
+dependencies = {
+    "bar >= 1.0",
+    platforms = {
+        windows = { "win-dep 1.0" },
+    },
+}
 build = { type = "builtin" }
 "#;
     let manifest = rockspec_to_lux_toml(rockspec).unwrap();
@@ -23,6 +29,13 @@ build = { type = "builtin" }
     assert!(generated
         .content
         .contains("https://example.com/foo-1.0.0.tar.gz"));
+
+    let rockspec = lux_lib::rockspec::lua::Remote::new(&generated.content).unwrap();
+    assert!(rockspec
+        .dependencies()
+        .get(&Identifier::Windows)
+        .iter()
+        .any(|dep| dep.name().to_string() == "win-dep"));
 }
 
 #[test]
