@@ -88,7 +88,7 @@ pub(crate) async fn install_rock_manifest(
     sources: RockManifestSources,
     layout: &RockLayout,
     bin_dest: &Path,
-) -> Result<(), Error> {
+) -> Result<RockManifest, Error> {
     let rock_manifest_file = sources.root.join("rock_manifest");
     if !rock_manifest_file.is_file() {
         return Err(Error::RockManifestNotFound);
@@ -111,5 +111,5 @@ pub(crate) async fn install_rock_manifest(
     )
     .await?;
     install_manifest_entries(&rock_manifest.root.entries, &sources.root, &layout.etc).await?;
-    Ok(())
+    Ok(rock_manifest)
 }
