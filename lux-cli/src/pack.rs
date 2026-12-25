@@ -117,6 +117,7 @@ pub async fn pack(args: Pack, config: Config) -> Result<()> {
             let user_tree = config.user_tree(lua_version.clone())?;
             match user_tree.match_rocks(&package_req)? {
                 tree::RockMatches::NotFound(_) => {
+                    let package_name = package_req.name().clone();
                     let temp_dir = tempdir().into_diagnostic()?;
                     let temp_config = config.with_tree(temp_dir.path().to_path_buf());
                     let tree = temp_config.user_tree(lua_version.clone())?;
@@ -131,9 +132,10 @@ pub async fn pack(args: Pack, config: Config) -> Result<()> {
                         .await?
                         .0;
                     let package = packages
-                        .first()
-                        .ok_or_else(|| miette!("no packages installed"))?;
-                    let rock_path = operations::Pack::new(dest_dir, tree, package.clone())
+                        .into_iter()
+                        .find(|package| package.name() == &package_name)
+                        .ok_or_else(|| miette!("package was not installed"))?;
+                    let rock_path = operations::Pack::new(dest_dir, tree, package)
                         .pack()
                         .await?;
                     Ok(vec![rock_path])
@@ -212,4 +214,89 @@ pub async fn pack(args: Pack, config: Config) -> Result<()> {
             .for_each(|path| print!("packed rock created at {}", path.display()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use assert_fs::{
+        prelude::{FileWriteStr, PathChild, PathCreateDir},
+        TempDir,
+    };
+    use lux_lib::{config, lua};
+    use serial_test::serial;
+
+    fn write_vendored_module(vendor_dir: &TempDir, name: &str, dependencies: &[&str]) {
+        let source_dir = vendor_dir.child(format!("{name}@1.0.0-1"));
+        source_dir.create_dir_all().unwrap();
+        source_dir
+            .child(format!("{name}.lua"))
+            .write_str("return {}")
+            .unwrap();
+        let dependencies = dependencies
+            .iter()
+            .map(|dependency| format!("'{dependency}',"))
+            .join("\n");
+        vendor_dir
+            .child(format!("{name}-1.0.0-1.rockspec"))
+            .write_str(&format!(
+                r#"
+                package = '{name}'
+                version = '1.0.0-1'
+                source = {{
+                    url = 'https://github.com/lumen-oss/luarocks-stub',
+                }}
+                dependencies = {{
+                    {dependencies}
+                }}
+                build = {{
+                    type = 'builtin',
+                    modules = {{
+                        ['{name}'] = '{name}.lua',
+                    }},
+                }}
+                "#
+            ))
+            .unwrap();
+    }
+
+    #[serial]
+    #[tokio::test]
+    async fn pack_outputs_requested_package() {
+        let vendor_dir = TempDir::new().unwrap();
+        write_vendored_module(&vendor_dir, "app", &["dep-a", "dep-b", "dep-c"]);
+        write_vendored_module(&vendor_dir, "dep-a", &[]);
+        write_vendored_module(&vendor_dir, "dep-b", &[]);
+        write_vendored_module(&vendor_dir, "dep-c", &[]);
+        let temp_tree_dir = TempDir::new().unwrap();
+        let lua_version = lua::detect::installed_version().or(Some(lua::Version::Lua51));
+        let config = config::Builder::new()
+            .unwrap()
+            .vendor_dir(Some(vendor_dir.to_path_buf()))
+            .lua_version(lua_version)
+            .user_tree(Some(temp_tree_dir.to_path_buf()))
+            .build()
+            .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        for _ in 0..4 {
+            let output_dir = TempDir::new().unwrap();
+            std::env::set_current_dir(output_dir.path()).unwrap();
+            let result = pack(
+                Pack {
+                    package_or_rockspec: Some(PackageOrRockspec::Package(
+                        "app@1.0.0-1".parse().unwrap(),
+                    )),
+                },
+                config.clone(),
+            )
+            .await;
+            std::env::set_current_dir(&cwd).unwrap();
+            result.unwrap();
+            assert!(output_dir.child("app-1.0.0-1.all.rock").exists());
+            assert!(!output_dir.child("dep-a-1.0.0-1.all.rock").exists());
+            assert!(!output_dir.child("dep-b-1.0.0-1.all.rock").exists());
+            assert!(!output_dir.child("dep-c-1.0.0-1.all.rock").exists());
+        }
+    }
 }
