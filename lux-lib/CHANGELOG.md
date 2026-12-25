@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.2](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.1...lux-lib-v0.79.2) `lux-lib` - 2026-12-25
+
+### Fixed
+- *(install)* include auto-detected binaries in rock manifest ([#2344](https://github.com/lumen-oss/lux/pull/2344))
+
 ## [0.79.1](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.0...lux-lib-v0.79.1) `lux-lib` - 2026-12-24
 
 ### Fixed
