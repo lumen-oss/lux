@@ -18,7 +18,7 @@ test = false
 bench = false
 
 [dependencies]
-base32 = "0.5"
+base32 = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 edit = { version = "0.1", features = ["quoted-env"] }
 emmylua_check = { version = "0.25", features = [] }

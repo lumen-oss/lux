@@ -126,8 +126,9 @@ fn tfa_code_from_args_or_secret(data: &Upload, config: &Config) -> Result<Option
         Some(code) => Ok(Some(code.to_owned())),
         None => match std::env::var("LUAROCKS_2FA_SECRET") {
             Ok(secret) => {
-                let secret = base32::decode(base32::Alphabet::Crockford, &secret)
-                    .ok_or(totp_rs::SecretParseError::ParseBase32)
+                let secret = base32::CROCKFORD
+                    .decode(&secret)
+                    .map_err(|_| totp_rs::SecretParseError::ParseBase32)
                     .into_diagnostic()?;
                 let totp = totp_rs::Builder::new()
                     .with_algorithm(totp_rs::Algorithm::SHA1)
