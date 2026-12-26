@@ -7,9 +7,7 @@ use miette::Diagnostic;
 use target_lexicon::Triple;
 use thiserror::Error;
 
-use crate::{
-    build::external_dependency::ExternalDependencyInfo, config::Config, fs, lua, rockspec,
-};
+use crate::{build::external_dependency::ExternalDependencyInfo, config::Config, fs, lua};
 
 use super::{c_link, CCExt};
 
@@ -43,7 +41,7 @@ if no C compiler was found, run `lx debug toolchains` to verify your build tools
 #[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
 pub(crate) struct Compiler<'a> {
     files: &'a [PathBuf],
-    target_module: &'a rockspec::build::backend::Module,
+    target_module: &'a lua::Module,
     target_dir: &'a Path,
     lua: &'a lua::Installation,
     external_dependencies: &'a HashMap<String, ExternalDependencyInfo>,

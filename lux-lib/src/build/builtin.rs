@@ -13,12 +13,9 @@ use crate::{
         backend::{BuildBackend, BuildInfo, RunBuildArgs},
         compile::{c_files, c_modules},
     },
-    fs, rockspec,
+    fs, lua, rockspec,
     tree::{self, InstallTree},
 };
-
-#[cfg(not(feature = "luau-transpile"))]
-use crate::lua;
 
 use super::{compile, install};
 
@@ -214,7 +211,7 @@ impl BuildBackend for rockspec::build::backend::Builtin {
 
 fn source_paths(
     build_dir: &Path,
-    modules: &HashMap<rockspec::build::backend::Module, rockspec::build::backend::ModuleSpec>,
+    modules: &HashMap<lua::Module, rockspec::build::backend::ModuleSpec>,
 ) -> HashSet<PathBuf> {
     modules
         .values()
@@ -234,7 +231,7 @@ fn source_paths(
 pub enum AutoDetectModulesError {
     #[error(transparent)]
     #[diagnostic(transparent)]
-    ParseLuaModule(#[from] rockspec::build::backend::ParseLuaModuleError),
+    ParseLuaModule(#[from] lua::module::ParseError),
 }
 
 #[tracing::instrument(level = "trace")]
@@ -243,7 +240,7 @@ pub(crate) fn autodetect_modules(
     exclude: HashSet<PathBuf>,
 ) -> Result<
     (
-        HashMap<rockspec::build::backend::Module, rockspec::build::backend::ModuleSpec>,
+        HashMap<lua::Module, rockspec::build::backend::ModuleSpec>,
         Vec<PathBuf>,
     ),
     AutoDetectModulesError,
@@ -276,31 +273,22 @@ pub(crate) fn autodetect_modules(
                 return Ok::<_, AutoDetectModulesError>(Either::Right(diff));
             }
 
-            // NOTE(vhyrro): You may ask why we convert all paths to Lua module paths
-            // just to convert them back later in the `run()` stage.
-            //
-            // The rockspec requires the format to be like this, and representing our
-            // data in this form allows us to respect any overrides made by the user (which follow
-            // the `module.name` format, not our internal one).
             let mut pathbuf = diff.components().skip(1).collect::<PathBuf>();
             let lua_module = if pathbuf
                 .parent()
                 .is_none_or(|parent| parent.as_os_str().is_empty())
             {
                 pathbuf.set_extension("");
-                rockspec::build::backend::Module::from_pathbuf(pathbuf)?
+                lua::Module::from_pathbuf(pathbuf)?
             } else {
-                let mut lua_module = rockspec::build::backend::Module::from_pathbuf(pathbuf)?;
-                // NOTE(mrcjkb): `build::backend::Module` does not parse as "<module>.init" from files named "init.lua"
-                // To make sure we don't change the file structure when installing, we append it here.
+                let mut lua_module = lua::Module::from_pathbuf(pathbuf)?;
                 if matches!(
                     file.file_name().to_string_lossy().as_bytes(),
                     b"init.lua" | b"init.luau"
                 ) {
                     unsafe {
-                        lua_module = lua_module.join(
-                            &rockspec::build::backend::Module::from_str("init").unwrap_unchecked(),
-                        );
+                        lua_module =
+                            lua_module.join(&lua::Module::from_str("init").unwrap_unchecked());
                     }
                 }
                 lua_module
