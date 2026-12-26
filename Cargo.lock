@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "lux-cli"
-version = "0.55.12"
+version = "0.55.13"
 dependencies = [
  "assert_fs",
  "base32 1.0.0",
@@ -3794,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "lux-lsp"
-version = "0.55.12"
+version = "0.55.13"
 dependencies = [
  "eyre",
  "lux-lib",
@@ -3809,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "lux-lua"
-version = "0.55.12"
+version = "0.55.13"
 dependencies = [
  "assert_fs",
  "flaky_test",
