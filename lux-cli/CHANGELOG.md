@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.55.13](https://github.com/lumen-oss/lux/compare/v0.55.12...v0.55.13) `lux-cli` - 2026-12-26
+
+### Added
+- *(pack)* print newline in done message ([#2346](https://github.com/lumen-oss/lux/pull/2346))
+
 ## [0.55.12](https://github.com/lumen-oss/lux/compare/v0.55.11...v0.55.12) `lux-cli` - 2026-12-25
 
 ### Fixed
