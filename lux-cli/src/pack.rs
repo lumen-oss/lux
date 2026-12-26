@@ -206,12 +206,12 @@ pub async fn pack(args: Pack, config: Config) -> Result<()> {
             .iter()
             .map(|path| path.to_slash_lossy().to_string())
             .join("\n");
-        print!("packed rocks created at\n{}", rock_paths)
+        println!("packed rocks created at\n{}", rock_paths)
     } else {
         rock_paths
             .first()
             .iter()
-            .for_each(|path| print!("packed rock created at {}", path.display()));
+            .for_each(|path| println!("packed rock created at {}", path.display()));
     }
     Ok(())
 }
