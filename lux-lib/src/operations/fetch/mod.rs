@@ -7,7 +7,7 @@ use crate::package;
 use crate::project;
 use crate::reqwest::RequestBuilderExt;
 use crate::rockspec;
-use crate::rockspec::Rockspec;
+use crate::rockspec::{platform, Rockspec};
 use crate::wally;
 use auth_git2::{GitAuthenticator, Prompter};
 use bon::Builder;
@@ -61,6 +61,8 @@ pub struct FetchSrc<'a, R: Rockspec> {
     config: &'a Config,
     #[builder(setters(vis = "pub(crate)"))]
     source_url: Option<RemotePackageSourceUrl>,
+    #[builder(default, setters(vis = "pub(crate)"))]
+    platform: platform::Identifier,
 }
 
 #[derive(Debug)]
@@ -84,7 +86,8 @@ where
     pub(crate) async fn fetch_internal(self) -> Result<RemotePackageSourceMetadata, Error> {
         let fetch = self._build();
         let rockspec = fetch.rockspec;
-        let rock_source = rockspec.source().current_platform();
+        let platform = &fetch.platform;
+        let rock_source = rockspec.source().get(platform);
         let dest_dir = fetch.dest_dir;
         let config = fetch.config;
         // prioritise lockfile source, if present
@@ -110,7 +113,7 @@ where
                 // Don't fall back to downloading .src.rock archives if a local source was specified.
                 Err(err)
             }
-            Err(err) => match &fetch.rockspec.source().current_platform().source_spec {
+            Err(err) => match &fetch.rockspec.source().get(platform).source_spec {
                 rockspec::source::Spec::Git(_) | rockspec::source::Spec::Url(_) => {
                     // A failed fetch may leave a partial source tree behind, which confuses source
                     // root detection after unpacking the fallback archive.

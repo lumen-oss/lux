@@ -1,11 +1,13 @@
 {
   lib,
+  stdenv,
   runCommand,
   fetchurl,
   fetchgit,
 }: {
   lockFile ? null,
   lockFileContents ? null,
+  platform ? stdenv.hostPlatform,
 }:
 assert lib.assertMsg ((lockFile == null) != (lockFileContents == null)) ''
   importLuxLock: Either `lockFile` or `lockFileContents` must be set.
@@ -17,6 +19,31 @@ let
     else lockFileContents;
 
   lock = builtins.fromJSON lockContents;
+
+  platformKey =
+    if platform.isWindows or false
+    then "windows"
+    else if platform.isLinux or false
+    then "linux"
+    else if platform.isDarwin or false
+    then "macosx"
+    else if platform.isFreeBSD or false
+    then "freebsd"
+    else if platform.isCygwin or false
+    then "cygwin"
+    else "unix";
+
+  platformLock = lock.platforms or {};
+  platformSections = platformLock.${platformKey} or {};
+
+  sectionRocks = section: let
+    platformSection = platformSections.${section} or null;
+    sectionLock =
+      if platformSection != null
+      then platformSection
+      else lock.${section} or {};
+  in
+    sectionLock.rocks or {};
 
   lockSections = [
     "dependencies"
@@ -31,7 +58,7 @@ let
         value = rock;
       }) (
         lib.flatten (
-          map (section: lib.attrValues (lock.${section}.rocks or {})) lockSections
+          map (section: lib.attrValues (sectionRocks section)) lockSections
         )
       )
     )

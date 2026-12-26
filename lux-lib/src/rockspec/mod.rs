@@ -88,6 +88,35 @@ pub trait Rockspec {
 
     fn format(&self) -> &Option<Format>;
 
+    fn luarocks_build_backend_name(
+        &self,
+        platform: &platform::Identifier,
+    ) -> Option<package::Name> {
+        match &self.build().get(platform).backend {
+            Some(build::backend::Spec::LuaRock(backend)) => {
+                Some(package::Name::new(format!("luarocks-build-{backend}")))
+            }
+            _ => None,
+        }
+    }
+
+    fn implicit_build_dependencies(&self, platform: &platform::Identifier) -> Vec<package::Req> {
+        let Some(backend) = self.luarocks_build_backend_name(platform) else {
+            return Vec::new();
+        };
+        let mut dependencies = vec![backend.into()];
+        if platform.is_unix_family() {
+            let luarocks = unsafe {
+                package::Req::new_unchecked(
+                    "luarocks".into(),
+                    Some(crate::luarocks::installation::LUAROCKS_VERSION.into()),
+                )
+            };
+            dependencies.push(luarocks);
+        }
+        dependencies
+    }
+
     /// Shorthand to extract the binaries that are part of the rockspec.
     fn binaries(&self) -> RockBinaries {
         RockBinaries(

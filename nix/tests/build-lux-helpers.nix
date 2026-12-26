@@ -9,21 +9,47 @@
   # `fallo` still ships a v1 lockfile. Upgrade it to the
   # current format so the helpers can build the project.
   # FIXME(vhyrro): Remove this once fallo adopts new lockfile format.
-  upgradedLock = let
+  upgradedLockAttrs = let
     lock = builtins.fromJSON (builtins.readFile "${fetched}/lux.lock");
   in
-    builtins.toFile "fallo.lux.lock" (builtins.toJSON (
-      lock
-      // {version = "2.0.0";}
-      // builtins.mapAttrs (_: section:
-        section
-        // {
-          entrypoints = builtins.listToAttrs (map (id: {
-            name = section.rocks.${id}.name;
-            value = id;
-          }) (section.entrypoints or []));
-        })
-      (builtins.removeAttrs lock ["version"])
+    lock
+    // {version = "2.0.0";}
+    // builtins.mapAttrs (_: section:
+      section
+      // {
+        entrypoints = builtins.listToAttrs (map (id: {
+          name = section.rocks.${id}.name;
+          value = id;
+        }) (section.entrypoints or []));
+      })
+    (removeAttrs lock ["version"]);
+
+  upgradedLock =
+    builtins.toFile "fallo.lux.lock" (builtins.toJSON upgradedLockAttrs);
+
+  platformLock = let
+    legacySections = removeAttrs upgradedLockAttrs ["version"];
+    topLevelOnlyId = "0000000000000000000000000000000000000000000000000000000000000000";
+    topLevelOnlyRock = {
+      name = "top-level-only-dependency";
+      version = "0.0.0-1";
+      source = "luarocks_rockspec+https://example.invalid/";
+      hashes = {
+        rockspec = "sha256-uU0nuZNNPgilLlLX2n2r+sSE7+N6U4DukIj3rOLvzek=";
+        source = "sha256-uU0nuZNNPgilLlLX2n2r+sSE7+N6U4DukIj3rOLvzek=";
+      };
+    };
+    withTopLevelOnlyRock = section:
+      section
+      // {
+        rocks = section.rocks // {${topLevelOnlyId} = topLevelOnlyRock;};
+        entrypoints = section.entrypoints // {top-level-only-dependency = topLevelOnlyId;};
+      };
+  in
+    builtins.toFile "fallo-platform.lux.lock" (builtins.toJSON (
+      upgradedLockAttrs
+      // builtins.mapAttrs (_: withTopLevelOnlyRock) legacySections
+      // {platforms = {linux = legacySections;};}
     ));
 
   src = pkgs.runCommand "fallo-src" {} ''
@@ -79,12 +105,12 @@ in {
 
   importLuxLock = mkTest "build-lux-helpers-import-lock-test" {
     luxDeps = pkgs.importLuxLock {
-      lockFileContents = builtins.readFile upgradedLock;
+      lockFileContents = builtins.readFile platformLock;
     };
   };
 
   luxLock = mkTest "build-lux-helpers-lux-lock-test" {
-    luxLock = upgradedLock;
+    luxLock = platformLock;
   };
 
   luxVendorDir = mkTest "build-lux-helpers-lux-vendor-dir-test" {
