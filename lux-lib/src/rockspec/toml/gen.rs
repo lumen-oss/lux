@@ -67,6 +67,8 @@ pub enum GenerateSourceError {
     Git(#[from] git2::Error),
     #[error("refusing to generate nondeterministic rockspec with git source.\nSupply a `source.tag` parameter.")]
     NonDeterministicGitSource,
+    #[error("file:// source URLs cannot be resolved without a project directory")]
+    UnsupportedFileSource,
 }
 
 /// Helper for substituting git variables from a git project
@@ -108,6 +110,33 @@ impl RockSourceTemplate {
         version: &package::Version,
     ) -> Result<rockspec::source::internal::Spec, GenerateSourceError> {
         let package_spec = package::Spec::new(package.clone(), version.clone());
+        let environment = Environment {};
+        let git = GitProject(project_root);
+        self.try_generate_with(
+            &package_spec,
+            &[&package_spec, &environment, &git],
+            Some(project_root),
+            true,
+        )
+    }
+
+    pub(crate) fn try_generate_static(
+        &self,
+        package: &package::Name,
+        version: &package::Version,
+    ) -> Result<rockspec::source::internal::Spec, GenerateSourceError> {
+        let package_spec = package::Spec::new(package.clone(), version.clone());
+        self.try_generate_with(&package_spec, &[&package_spec], None, false)
+    }
+
+    fn try_generate_with(
+        &self,
+        package_spec: &package::Spec,
+        variables: &[&dyn HasVariables],
+        project_root: Option<&Path>,
+        allow_file_urls: bool,
+    ) -> Result<rockspec::source::internal::Spec, GenerateSourceError> {
+        let version = package_spec.version();
         let url_template_str = match version {
             package::Version::SemVer(ver) => self
                 .url
@@ -121,42 +150,24 @@ impl RockSourceTemplate {
                 Err(GenerateSourceError::StringVer(ver.to_string()))
             }
         }?;
-        let url_str = variables::substitute(
-            &[&package_spec, &Environment {}, &GitProject(project_root)],
-            url_template_str,
-        )?;
+        let url_str = variables::substitute(variables, url_template_str)?;
+        if url_str.starts_with("file://") && !allow_file_urls {
+            return Err(GenerateSourceError::UnsupportedFileSource);
+        }
         let dir = match self.dir.as_ref() {
-            Some(dir) => Some(
-                variables::substitute(
-                    &[&package_spec, &Environment {}, &GitProject(project_root)],
-                    &dir.to_string_lossy(),
-                )?
-                .into(),
-            ),
+            Some(dir) => Some(variables::substitute(variables, &dir.to_string_lossy())?.into()),
             None => None,
         };
         let file = match self.file.as_ref() {
-            Some(file) => Some(
-                variables::substitute(
-                    &[&package_spec, &Environment {}, &GitProject(project_root)],
-                    &file.to_string_lossy(),
-                )?
-                .into(),
-            ),
+            Some(file) => Some(variables::substitute(variables, &file.to_string_lossy())?.into()),
             None => None,
         };
         let tag = match self.tag.as_ref() {
-            Some(tag) => Some(variables::substitute(
-                &[&package_spec, &Environment {}, &GitProject(project_root)],
-                tag,
-            )?),
+            Some(tag) => Some(variables::substitute(variables, tag)?),
             None => None,
         };
         let branch = match self.branch.as_ref() {
-            Some(branch) => Some(variables::substitute(
-                &[&package_spec, &Environment {}, &GitProject(project_root)],
-                branch,
-            )?),
+            Some(branch) => Some(variables::substitute(variables, branch)?),
             None => None,
         };
         match rockspec::source::internal::SourceUrl::from_str(&url_str)? {
@@ -173,7 +184,9 @@ impl RockSourceTemplate {
             rockspec::source::internal::SourceUrl::Git(_)
                 if self.tag.is_none() && self.branch.is_none() =>
             {
-                if let Ok(repo) = find_git_repo(project_root) {
+                if let Some(project_root) = project_root {
+                    let repo = find_git_repo(project_root)
+                        .map_err(|_| GenerateSourceError::NonDeterministicGitSource)?;
                     let tag_or_rev = current_tag_or_revision(&repo)?;
                     Ok(rockspec::source::internal::Spec {
                         url: Some(url_str.to_string()),
@@ -210,6 +223,10 @@ pub enum GenerateVersionError {
 }
 
 impl PackageVersionTemplate {
+    pub(crate) fn explicit_version(&self) -> Option<package::Version> {
+        self.0.clone()
+    }
+
     pub(crate) fn try_generate(
         &self,
         project_root: &Path,

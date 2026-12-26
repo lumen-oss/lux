@@ -127,6 +127,13 @@ pub(super) fn deploy(local: &Partial) -> Option<LuaKV> {
 }
 
 pub(super) fn build(local: &Partial, project_root: &Path) -> LuaKV {
+    build_with_optional_project_root(local, Some(project_root))
+}
+
+pub(super) fn build_with_optional_project_root(
+    local: &Partial,
+    project_root: Option<&Path>,
+) -> LuaKV {
     let base = build_spec_with_autodetected_modules(&local.build, project_root).display_lua();
     display_with_platforms(
         &local.platforms,
@@ -205,8 +212,11 @@ fn display_with_platforms<T>(
 
 fn build_spec_with_autodetected_modules(
     spec: &rockspec::build::internal::Spec,
-    project_root: &Path,
+    project_root: Option<&Path>,
 ) -> rockspec::build::internal::Spec {
+    let Some(project_root) = project_root else {
+        return spec.clone();
+    };
     let builtin_capable = spec.build_type.as_ref().is_none_or(|build_type| {
         matches!(
             build_type,

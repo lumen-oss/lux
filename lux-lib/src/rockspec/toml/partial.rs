@@ -310,8 +310,7 @@ impl HasIntegrity for Partial {
 
 impl Partial {
     pub(crate) fn new(name: &str, str: &str, lux_toml_dir: PathBuf) -> Result<Self, TomlDeError> {
-        let mut this: Self = crate::project::parse_toml(name, str)?;
-        this.lux_toml_dir = lux_toml_dir.to_path_buf();
+        let mut this = Self::new_detached(name, str, lux_toml_dir.clone())?;
         this.project.root = match this.project.root_dir {
             Some(ref root_dir) => {
                 let relative_project_root = lux_toml_dir.join(root_dir);
@@ -319,6 +318,17 @@ impl Partial {
             }
             None => lux_toml_dir,
         };
+        Ok(this)
+    }
+
+    pub(crate) fn new_detached(
+        name: &str,
+        str: &str,
+        lux_toml_dir: PathBuf,
+    ) -> Result<Self, TomlDeError> {
+        let mut this: Self = crate::project::parse_toml(name, str)?;
+        this.lux_toml_dir = lux_toml_dir.clone();
+        this.project.root = lux_toml_dir;
         Ok(this)
     }
 
@@ -389,11 +399,17 @@ impl Partial {
     pub(super) fn resolve_lua_dependency_spec(
         &self,
         dep: lua_dependency::Spec,
+        dependency_path_base: Option<&std::path::Path>,
     ) -> lua_dependency::Spec {
+        let Some(dependency_path_base) = dependency_path_base else {
+            return dep;
+        };
         match &dep.source {
             Some(rockspec::source::Spec::File(path)) if path.is_dir() => dep,
             Some(rockspec::source::Spec::File(path)) => lua_dependency::Spec {
-                source: Some(rockspec::source::Spec::File(self.lux_toml_dir.join(path))),
+                source: Some(rockspec::source::Spec::File(
+                    dependency_path_base.join(path),
+                )),
                 ..dep
             },
             _ => dep,
