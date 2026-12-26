@@ -507,7 +507,7 @@ impl Type {
             &Type::TreesitterParser => {
                 Some(package::Name::new("luarocks-build-treesitter-parser >= 6.1.0".into()).into())
             } // IMPORTANT: If adding another luarocks build backend,
-              // make sure to also add it to the filters in `pipeline::resolve`.
+              // make sure to also add it to `is_builtin_backend_dependency`.
         }
     }
 }
