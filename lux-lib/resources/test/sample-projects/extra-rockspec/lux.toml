@@ -7,3 +7,6 @@ url = "https://github.com/lumen-oss/luarocks-stub"
 
 [build]
 type = "builtin"
+
+[build.modules.plattest]
+sources = ["src/plattest.c"]

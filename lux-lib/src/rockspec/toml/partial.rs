@@ -16,7 +16,7 @@ use crate::project::{TomlDeError, TOML_FILE_NAME};
 use crate::rockspec::{self, lua_dependency, LuaVersionCompatibility};
 
 use super::gen::{PackageVersionTemplate, RockSourceTemplate};
-use super::parse_map_to_dependency_vec_opt;
+use super::lua_dependency::parse_map_to_dependency_vec_opt;
 use super::GenerateVersionError;
 
 /// The `lux.toml` file for a project.
@@ -264,6 +264,26 @@ wrap_bin_scripts = false
 "#))
     )]
     pub(crate) deploy: Option<rockspec::deploy::Spec>,
+    /// Per-platform overrides keyed by platform identifier.
+    ///
+    /// Supported platform identifiers are `unix`, `linux`, `macosx`, `freebsd`,
+    /// `cygwin`, `windows`, and `win32`.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::BTreeMap<String, crate::schema::PlatformOverrides>")
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("x-lux-toml-example" = r#"
+[platforms.unix.dependencies]
+foo = "1.0"
+
+[platforms.unix.build.modules."foo.core"]
+libraries = ["ssl"]
+"#))
+    )]
+    pub(crate) platforms: rockspec::platform::Spec,
     /// Lux-specific project settings, ignored when generating a rockspec.
     #[serde(default)]
     #[cfg_attr(
@@ -358,6 +378,7 @@ impl Partial {
             source_template: self.source_template,
             test: other.test.or(self.test),
             deploy: other.deploy.or(self.deploy),
+            platforms: self.platforms.merge(other.platforms),
             rockspec_format: other.format.or(self.rockspec_format),
 
             project: self.project,
