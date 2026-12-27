@@ -256,6 +256,22 @@ impl Partial {
         self.to_remote_with_explicit_source_and_base(version, source, None)
     }
 
+    pub(crate) fn to_detached_remote_with_static_sources(
+        &self,
+        version: package::Version,
+    ) -> Result<Remote, Error> {
+        let source = self
+            .source_templates()
+            .map(|template| {
+                let source = template.try_generate_static(&self.package, &version)?;
+                rockspec::source::Remote::try_from(source).map_err(Error::RockSource)
+            })
+            .transpose()?;
+        let mut local = self.to_local_with_dependency_base(None)?;
+        local.version = version;
+        Ok(Remote { source, local })
+    }
+
     fn to_remote_with_explicit_source_and_base(
         &self,
         version: package::Version,

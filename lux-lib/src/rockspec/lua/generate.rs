@@ -32,7 +32,7 @@ impl Generated {
             .or_else(|| partial.version_template.explicit_version())
             .ok_or(Error::MissingVersion)?;
 
-        let source = match source {
+        let remote = match source {
             Some(source) => {
                 if matches!(&source.source_spec, source::Spec::File(_)) {
                     return Err(Error::GenerateSource(
@@ -44,17 +44,10 @@ impl Generated {
                         "Wally sources are not supported in Lua rockspecs".to_string(),
                     ));
                 }
-                source
+                partial.to_detached_remote_with_explicit_source(version, source)?
             }
-            None => {
-                let source_block = partial
-                    .source_template
-                    .try_generate_static(&partial.package, &version)?;
-                source::Remote::try_from(source_block).map_err(Error::RockSource)?
-            }
+            None => partial.to_detached_remote_with_static_sources(version)?,
         };
-
-        let remote = partial.to_detached_remote_with_explicit_source(version, source)?;
         let content = match project_root.as_deref() {
             Some(root) => remote.to_lua_rockspec_string_with_root(root)?,
             None => remote.to_lua_rockspec_string_without_autodetection()?,
@@ -269,5 +262,94 @@ type = "builtin"
 
         assert_eq!(generated.file_name, "foo-1.0.0-1.rockspec");
         assert!(generated.content.contains("src/auto.luau"));
+    }
+
+    #[test]
+    fn generates_platform_overrides() {
+        let manifest = r#"
+package = "foo"
+version = "1.0.0"
+lua = ">=5.1"
+
+[source]
+url = "https://example.com/foo-1.0.0.tar.gz"
+
+[dependencies]
+base = "1.0"
+
+[build]
+type = "builtin"
+
+[platforms.linux.dependencies]
+linux-dep = "1.0"
+
+[platforms.linux.source]
+url = "https://example.com/foo-1.0.0-linux.tar.gz"
+
+[platforms.linux.build.modules]
+native = "native.c"
+
+[platforms.linux.external_dependencies.BAR]
+library = "bar.so"
+
+[platforms.windows.dependencies]
+win-dep = "1.0"
+
+[platforms.windows.source]
+url = "https://example.com/foo-1.0.0-windows.tar.gz"
+"#;
+        let generated = Generated::from_lux_toml(manifest, Default::default()).unwrap();
+        let rockspec = rockspec::lua::Remote::new(&generated.content).unwrap();
+
+        let names = |deps: &Vec<rockspec::lua_dependency::Spec>| {
+            deps.iter()
+                .map(|dep| dep.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let linux_deps = names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Linux),
+        );
+        assert!(linux_deps.contains(&"base".to_string()));
+        assert!(linux_deps.contains(&"linux-dep".to_string()));
+        assert!(!linux_deps.contains(&"win-dep".to_string()));
+
+        let windows_deps = names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Windows),
+        );
+        assert!(windows_deps.contains(&"base".to_string()));
+        assert!(windows_deps.contains(&"win-dep".to_string()));
+
+        let linux_build = rockspec.build().get(&rockspec::platform::Identifier::Linux);
+        let Some(rockspec::build::backend::Spec::Builtin(builtin)) = &linux_build.backend else {
+            panic!("expected builtin backend");
+        };
+        let native: rockspec::build::backend::Module = "native".parse().unwrap();
+        assert!(builtin.modules.contains_key(&native));
+
+        assert!(rockspec
+            .external_dependencies()
+            .get(&rockspec::platform::Identifier::Linux)
+            .contains_key("BAR"));
+
+        let linux_source = rockspec
+            .source()
+            .get(&rockspec::platform::Identifier::Linux);
+        assert!(matches!(
+            &linux_source.source_spec,
+            rockspec::source::Spec::Url(url)
+                if url.as_str() == "https://example.com/foo-1.0.0-linux.tar.gz"
+        ));
+        let windows_source = rockspec
+            .source()
+            .get(&rockspec::platform::Identifier::Windows);
+        assert!(matches!(
+            &windows_source.source_spec,
+            rockspec::source::Spec::Url(url)
+                if url.as_str() == "https://example.com/foo-1.0.0-windows.tar.gz"
+        ));
     }
 }

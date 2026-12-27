@@ -554,15 +554,6 @@ impl TryFrom<&rockspec::lua::Remote> for Partial {
     type Error = Error;
 
     fn try_from(rockspec: &rockspec::lua::Remote) -> Result<Self, Self::Error> {
-        reject_platform_overrides("dependencies", rockspec.dependencies())?;
-        reject_platform_overrides("build_dependencies", rockspec.build_dependencies())?;
-        reject_platform_overrides("test_dependencies", rockspec.test_dependencies())?;
-        reject_platform_overrides("external_dependencies", rockspec.external_dependencies())?;
-        reject_platform_overrides("build", rockspec.build())?;
-        reject_platform_overrides("test", rockspec.test())?;
-        reject_platform_overrides("deploy", rockspec.deploy())?;
-        reject_platform_overrides("source", rockspec.source())?;
-
         let description = (rockspec.description() != &rockspec::description::Spec::default())
             .then(|| rockspec.description().clone());
         let supported_platforms = (rockspec.supported_platforms()
@@ -586,6 +577,7 @@ impl TryFrom<&rockspec::lua::Remote> for Partial {
         let deploy = (rockspec.deploy().default != rockspec::deploy::Spec::default())
             .then(|| rockspec.deploy().default.clone());
         let source_template = source_template(rockspec)?;
+        let platforms = platform_overrides(rockspec)?;
 
         Ok(Self {
             package: rockspec.package().clone(),
@@ -603,7 +595,7 @@ impl TryFrom<&rockspec::lua::Remote> for Partial {
             source_template,
             test,
             deploy,
-            platforms: rockspec::platform::Spec::default(),
+            platforms,
             project: ProjectSpec::default(),
             lux_toml_dir: PathBuf::new(),
         })
@@ -611,7 +603,14 @@ impl TryFrom<&rockspec::lua::Remote> for Partial {
 }
 
 fn source_template(rockspec: &rockspec::lua::Remote) -> Result<RockSourceTemplate, Error> {
-    let remote = &rockspec.source().default;
+    source_template_for(rockspec, &rockspec.source().default, "source")
+}
+
+fn source_template_for(
+    rockspec: &rockspec::lua::Remote,
+    remote: &rockspec::source::Remote,
+    field: &str,
+) -> Result<RockSourceTemplate, Error> {
     let (url, tag, branch) = match &remote.source_spec {
         rockspec::source::Spec::Git(git) => {
             let (tag, branch) = match &git.git_ref {
@@ -627,7 +626,7 @@ fn source_template(rockspec: &rockspec::lua::Remote) -> Result<RockSourceTemplat
         }
         rockspec::source::Spec::Wally(_) => {
             return Err(Error::UnsupportedField {
-                field: "source".to_string(),
+                field: field.to_string(),
                 reason: "Wally sources cannot be used as a Lux project source".to_string(),
             });
         }
@@ -653,24 +652,54 @@ fn source_template(rockspec: &rockspec::lua::Remote) -> Result<RockSourceTemplat
     ))
 }
 
-fn reject_platform_overrides<T>(
-    field: &str,
-    per_platform: &rockspec::PerPlatform<T>,
-) -> Result<(), Error> {
-    if let Some(platform) = per_platform
-        .per_platform
-        .keys()
-        .map(ToString::to_string)
-        .min()
-    {
-        return Err(Error::UnsupportedField {
-            field: field.to_string(),
-            reason: format!(
-                "platform overrides are not supported in lux.toml (found '{platform}')"
-            ),
-        });
+fn platform_overrides(rockspec: &rockspec::lua::Remote) -> Result<rockspec::platform::Spec, Error> {
+    let mut entries: HashMap<rockspec::platform::Identifier, rockspec::platform::Overrides> =
+        HashMap::new();
+
+    for (identifier, source) in &rockspec.source().per_platform {
+        let source =
+            source_template_for(rockspec, source, &format!("platforms.{identifier}.source"))?;
+        entries.entry(identifier.clone()).or_default().source = Some(source);
     }
-    Ok(())
+    for (identifier, dependencies) in &rockspec.dependencies().per_platform {
+        entries.entry(identifier.clone()).or_default().dependencies = Some(dependencies.clone());
+    }
+    for (identifier, dependencies) in &rockspec.build_dependencies().per_platform {
+        entries
+            .entry(identifier.clone())
+            .or_default()
+            .build_dependencies = Some(dependencies.clone());
+    }
+    for (identifier, dependencies) in &rockspec.external_dependencies().per_platform {
+        entries
+            .entry(identifier.clone())
+            .or_default()
+            .external_dependencies = Some(dependencies.clone());
+    }
+    for (identifier, dependencies) in &rockspec.test_dependencies().per_platform {
+        entries
+            .entry(identifier.clone())
+            .or_default()
+            .test_dependencies = Some(dependencies.clone());
+    }
+    for (identifier, build) in &rockspec.build().per_platform {
+        let build = rockspec::build::internal::Spec::try_from(build.clone()).map_err(|reason| {
+            Error::UnsupportedField {
+                field: format!("platforms.{identifier}.build"),
+                reason,
+            }
+        })?;
+        entries.entry(identifier.clone()).or_default().build = Some(build);
+    }
+    for (identifier, test) in &rockspec.test().per_platform {
+        entries.entry(identifier.clone()).or_default().test =
+            Some(rockspec::test::internal::Spec::from(test.clone()));
+    }
+    for (identifier, deploy) in &rockspec.deploy().per_platform {
+        entries.entry(identifier.clone()).or_default().deploy = Some(deploy.clone());
+    }
+
+    Ok(rockspec::platform::Spec { entries })
 }
 
 impl Serialize for Partial {
@@ -1102,46 +1131,228 @@ build = {{ type = "luarocks-build-custom" }}
     }
 
     #[test]
-    fn rejects_platform_overrides() {
+    fn preserves_platform_overrides() {
         let rockspec = format!(
             r#"
 package = "foo"
 version = "1.0-1"
 {SOURCE}
+dependencies = {{
+    "base-dep 1.0",
+    platforms = {{
+        linux = {{ "linux-dep 1.0" }},
+        windows = {{ "win-dep 1.0" }},
+    }},
+}}
+build_dependencies = {{
+    "base-build 1.0",
+    platforms = {{
+        linux = {{ "linux-build 1.0" }},
+    }},
+}}
+test_dependencies = {{
+    "base-test 1.0",
+    platforms = {{
+        linux = {{ "linux-test 1.0" }},
+    }},
+}}
+external_dependencies = {{
+    FOO = {{ header = "foo.h" }},
+    platforms = {{
+        linux = {{ BAR = {{ library = "bar.so" }} }},
+    }},
+}}
 build = {{
     type = "builtin",
-    modules = {{ foo = "src/foo.lua" }},
+    modules = {{ base = "base.lua" }},
     platforms = {{
-        linux = {{ modules = {{ foo = "src/foo_linux.lua" }} }},
+        linux = {{ modules = {{ native = "native.c" }} }},
+        windows = {{ modules = {{ win = "win.c" }} }},
+    }},
+}}
+test = {{
+    type = "busted",
+    flags = {{ "--base" }},
+    platforms = {{
+        linux = {{ flags = {{ "--linux" }} }},
+    }},
+}}
+deploy = {{
+    wrap_bin_scripts = true,
+    platforms = {{
+        linux = {{ wrap_bin_scripts = false }},
     }},
 }}
 "#
         );
-        let error = convert(&rockspec).unwrap_err();
-        assert!(matches!(
-            error,
-            Error::UnsupportedField { field, .. } if field == "build"
-        ));
+
+        let (toml, local) = import_and_validate(&rockspec);
+        let parsed: toml::Value = toml::from_str(&toml).unwrap();
+        assert_eq!(
+            parsed["platforms"]["linux"]["dependencies"]["base-dep"].as_str(),
+            Some("==1.0")
+        );
+        assert_eq!(
+            parsed["platforms"]["linux"]["dependencies"]["linux-dep"].as_str(),
+            Some("==1.0")
+        );
+        assert!(parsed["platforms"]["linux"]["build"]["modules"]
+            .get("native")
+            .is_some());
+
+        let dependency_names = |deps: &Vec<lua_dependency::Spec>| {
+            deps.iter()
+                .map(|dep| dep.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let linux = local.dependencies().get(&platform::Identifier::Linux);
+        let linux_names = dependency_names(linux);
+        assert!(linux_names.contains(&"base-dep".to_string()));
+        assert!(linux_names.contains(&"linux-dep".to_string()));
+        assert!(!linux_names.contains(&"win-dep".to_string()));
+        let windows = local.dependencies().get(&platform::Identifier::Windows);
+        let windows_names = dependency_names(windows);
+        assert!(windows_names.contains(&"base-dep".to_string()));
+        assert!(windows_names.contains(&"win-dep".to_string()));
+        assert!(!windows_names.contains(&"linux-dep".to_string()));
+
+        let build_dependencies =
+            dependency_names(local.build_dependencies().get(&platform::Identifier::Linux));
+        assert!(build_dependencies.contains(&"base-build".to_string()));
+        assert!(build_dependencies.contains(&"linux-build".to_string()));
+
+        let test_dependencies =
+            dependency_names(local.test_dependencies().get(&platform::Identifier::Linux));
+        assert!(test_dependencies.contains(&"base-test".to_string()));
+        assert!(test_dependencies.contains(&"linux-test".to_string()));
+
+        assert!(local
+            .external_dependencies()
+            .get(&platform::Identifier::Linux)
+            .contains_key("BAR"));
+        assert!(!local
+            .external_dependencies()
+            .get(&platform::Identifier::Windows)
+            .contains_key("BAR"));
+
+        let linux_build = local.build().get(&platform::Identifier::Linux);
+        let Some(build::backend::Spec::Builtin(builtin)) = &linux_build.backend else {
+            panic!("expected builtin backend");
+        };
+        let base_module: build::backend::Module = "base".parse().unwrap();
+        let native_module: build::backend::Module = "native".parse().unwrap();
+        assert!(builtin.modules.contains_key(&base_module));
+        assert!(builtin.modules.contains_key(&native_module));
+
+        let windows_build = local.build().get(&platform::Identifier::Windows);
+        let Some(build::backend::Spec::Builtin(builtin)) = &windows_build.backend else {
+            panic!("expected builtin backend");
+        };
+        assert!(builtin.modules.contains_key(&base_module));
+        let win_module: build::backend::Module = "win".parse().unwrap();
+        assert!(builtin.modules.contains_key(&win_module));
+        assert!(!builtin.modules.contains_key(&native_module));
+
+        let test::Spec::Busted(linux_test) = local.test().get(&platform::Identifier::Linux) else {
+            panic!("expected busted test spec");
+        };
+        assert!(linux_test.flags().contains(&"--linux".to_string()));
+        assert!(
+            !local
+                .deploy()
+                .get(&platform::Identifier::Linux)
+                .wrap_bin_scripts
+        );
+        assert!(
+            local
+                .deploy()
+                .get(&platform::Identifier::Windows)
+                .wrap_bin_scripts
+        );
+
+        let generated = Partial::new(TOML_FILE_NAME, &toml, PathBuf::new())
+            .unwrap()
+            .into_remote(None)
+            .unwrap()
+            .to_lua_remote_rockspec_string()
+            .unwrap();
+        let reparsed = rockspec::lua::Remote::new(&generated).unwrap();
+        assert!(
+            dependency_names(reparsed.dependencies().get(&platform::Identifier::Linux),)
+                .contains(&"linux-dep".to_string())
+        );
+        assert!(
+            dependency_names(reparsed.dependencies().get(&platform::Identifier::Windows),)
+                .contains(&"win-dep".to_string())
+        );
     }
 
     #[test]
-    fn rejects_source_platform_overrides() {
+    fn preserves_source_platform_overrides() {
         let rockspec = r#"
 package = "foo"
 version = "1.0-1"
 source = {
     url = "https://example.com/foo-1.0.tar.gz",
+    file = "foo-1.0.tar.gz",
+    dir = "foo-1.0",
     platforms = {
-        linux = { url = "https://example.com/foo-1.0-linux.tar.gz" },
+        linux = {
+            url = "https://example.com/foo-1.0-linux.tar.gz",
+            file = "foo-linux.tar.gz",
+        },
+        windows = {
+            url = "git+https://example.com/foo.git",
+            branch = "windows",
+        },
     },
 }
 build = { type = "builtin" }
 "#;
-        let error = convert(rockspec).unwrap_err();
+        let (toml, _) = import_and_validate(rockspec);
+        let parsed: toml::Value = toml::from_str(&toml).unwrap();
+        assert_eq!(
+            parsed["platforms"]["linux"]["source"]["url"].as_str(),
+            Some("https://example.com/foo-1.0-linux.tar.gz")
+        );
+        assert_eq!(
+            parsed["platforms"]["linux"]["source"]["file"].as_str(),
+            Some("foo-linux.tar.gz")
+        );
+        assert_eq!(
+            parsed["platforms"]["windows"]["source"]["url"].as_str(),
+            Some("git+https://example.com/foo.git")
+        );
+        assert_eq!(
+            parsed["platforms"]["windows"]["source"]["branch"].as_str(),
+            Some("windows")
+        );
+
+        let generated = Partial::new(TOML_FILE_NAME, &toml, PathBuf::new())
+            .unwrap()
+            .into_remote(None)
+            .unwrap()
+            .to_lua_remote_rockspec_string()
+            .unwrap();
+        let reparsed = rockspec::lua::Remote::new(&generated).unwrap();
+
+        let linux = reparsed.source().get(&platform::Identifier::Linux);
+        assert_eq!(
+            linux.unpack_dir.as_deref(),
+            Some(std::path::Path::new("foo-1.0"))
+        );
         assert!(matches!(
-            error,
-            Error::UnsupportedField { field, .. } if field == "source"
+            &linux.source_spec,
+            rockspec::source::Spec::Url(url)
+                if url.as_str() == "https://example.com/foo-1.0-linux.tar.gz"
         ));
+
+        let windows = reparsed.source().get(&platform::Identifier::Windows);
+        let rockspec::source::Spec::Git(git) = &windows.source_spec else {
+            panic!("expected git source for Windows");
+        };
+        assert_eq!(git.url.to_string(), "https://example.com/foo.git");
+        assert_eq!(git.git_ref, Some(git::Ref::Branch("windows".into())));
     }
 
     #[test]
