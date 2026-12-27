@@ -369,9 +369,10 @@ where
     tree.prepare(&package.spec)?;
 
     let rock_source = rockspec.source().current_platform();
+    let unpack_dir = rock_source.fetch_unpack_dir();
     let build_dir = resolve_source_dir(
         source_root,
-        rock_source.unpack_dir.as_deref(),
+        unpack_dir.as_deref(),
         &rockspec.build().current_platform().copy_directories,
     )?;
 

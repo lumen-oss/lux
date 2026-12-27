@@ -1,5 +1,7 @@
+pub mod generate;
 pub mod partial;
 
+pub use generate::Generated;
 pub use partial::Partial;
 
 use crate::package;

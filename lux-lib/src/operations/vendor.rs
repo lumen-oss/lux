@@ -188,7 +188,7 @@ fn cargo_dependencies(
                     | rockspec::build::backend::Spec::RustBinary(_),
                 ) => Some((
                     package.package.spec.to_package(),
-                    rockspec.source().current_platform().unpack_dir.clone(),
+                    rockspec.source().current_platform().fetch_unpack_dir(),
                     rockspec.build().current_platform().copy_directories.clone(),
                 )),
                 _ => None,
@@ -381,11 +381,12 @@ async fn vendor_target_cargo_deps(
                 operations::FetchSrc::new(temp_dir.path(), rockspec, config)
                     .fetch_internal()
                     .await?;
+                let unpack_dir = rockspec.source().current_platform().fetch_unpack_dir();
                 cargo_vendor(
                     vendor_dir,
                     &resolve_source_dir(
                         temp_dir.path(),
-                        rockspec.source().current_platform().unpack_dir.as_deref(),
+                        unpack_dir.as_deref(),
                         &rockspec.build().current_platform().copy_directories,
                     )?,
                     config,

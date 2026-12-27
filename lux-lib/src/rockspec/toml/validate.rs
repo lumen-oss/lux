@@ -1,7 +1,7 @@
 use std::convert::Infallible;
-use std::path::PathBuf;
 
 use itertools::Itertools;
+use std::path::{Path, PathBuf};
 
 use crate::package;
 use crate::rockspec;
@@ -108,6 +108,13 @@ impl Partial {
     /// Convert the `Partial` struct into a `Local` struct, making
     /// it ready to be used for building a project.
     pub fn into_local(&self) -> Result<Local, Error> {
+        self.to_local_with_dependency_base(Some(&self.lux_toml_dir))
+    }
+
+    fn to_local_with_dependency_base(
+        &self,
+        dependency_path_base: Option<&Path>,
+    ) -> Result<Local, Error> {
         dependencies(self)?;
         let resolve_dependencies = |base: &Option<Vec<lua_dependency::Spec>>,
                                     field: fn(
@@ -117,7 +124,7 @@ impl Partial {
             infallible(self.platforms.resolve(&base, field)).map(|deps| {
                 deps.iter()
                     .cloned()
-                    .map(|dep| self.resolve_lua_dependency_spec(dep))
+                    .map(|dep| self.resolve_lua_dependency_spec(dep, dependency_path_base))
                     .collect()
             })
         };
@@ -231,6 +238,34 @@ impl Partial {
         let validated = Remote { source, local };
 
         Ok(validated)
+    }
+
+    pub(crate) fn to_remote_with_explicit_source(
+        &self,
+        version: package::Version,
+        source: rockspec::source::Remote,
+    ) -> Result<Remote, Error> {
+        self.to_remote_with_explicit_source_and_base(version, source, Some(&self.lux_toml_dir))
+    }
+
+    pub(crate) fn to_detached_remote_with_explicit_source(
+        &self,
+        version: package::Version,
+        source: rockspec::source::Remote,
+    ) -> Result<Remote, Error> {
+        self.to_remote_with_explicit_source_and_base(version, source, None)
+    }
+
+    fn to_remote_with_explicit_source_and_base(
+        &self,
+        version: package::Version,
+        source: rockspec::source::Remote,
+        dependency_path_base: Option<&Path>,
+    ) -> Result<Remote, Error> {
+        let source = rockspec::PerPlatform::new(source);
+        let mut local = self.to_local_with_dependency_base(dependency_path_base)?;
+        local.version = version;
+        Ok(Remote { source, local })
     }
 }
 

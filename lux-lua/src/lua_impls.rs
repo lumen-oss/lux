@@ -1783,7 +1783,7 @@ impl TypedUserData for RemoteRockSourceLua {
         methods.add_method("unpack_dir", |_, this, ()| {
             Ok(this
                 .0
-                .unpack_dir
+                .fetch_unpack_dir()
                 .as_ref()
                 .map(|p| p.to_slash_lossy().into_owned()))
         });

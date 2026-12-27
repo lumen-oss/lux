@@ -31,11 +31,12 @@ pub struct Remote {
 }
 
 impl Remote {
-    /// Builds a remote rock source, normalising a Git rock's `source.dir` to its
-    /// effective source root.
-    ///
-    /// The repository name is the final path component of the Git URL, with any
-    /// `.git` suffix removed.
+    pub fn new(local: Local, source_spec: Spec) -> Self {
+        Self { local, source_spec }
+    }
+
+    /// Builds the local source paths used for fetching, normalising a Git
+    /// rock's `source.dir` to its effective source root.
     ///
     /// Luarocks clones Git sources into a `<repository>` directory and resolves
     /// `source.dir` relative to its parent.
@@ -50,20 +51,26 @@ impl Remote {
     /// | `foo`              | `.`                 |
     /// | `foo/src`          | `src`               |
     /// | `src`              | `src`               |
-    pub(crate) fn new(mut local: Local, source_spec: Spec) -> Self {
-        if let Spec::Git(git) = &source_spec {
+    pub(crate) fn fetch_local(&self) -> Local {
+        let mut local = self.local.clone();
+        if let Spec::Git(git) = &self.source_spec {
             let repo = git.url.repo();
-            let normalised = match local.unpack_dir.take() {
+            local.unpack_dir = Some(match local.unpack_dir.take() {
                 Some(dir) if dir == Path::new(repo) => ".".into(),
                 Some(dir) => match dir.strip_prefix(repo) {
                     Ok(stripped) => stripped.to_path_buf(),
                     Err(_) => dir,
                 },
                 None => PathBuf::from("."),
-            };
-            local.unpack_dir = Some(normalised);
+            });
         }
-        Self { local, source_spec }
+        local
+    }
+
+    /// Returns the effective unpack directory for fetching and building,
+    /// normalising a Git rock's `source.dir` to its effective source root.
+    pub fn fetch_unpack_dir(&self) -> Option<PathBuf> {
+        self.fetch_local().unpack_dir
     }
 }
 
@@ -159,15 +166,21 @@ impl Display for Spec {
     }
 }
 
+impl FromStr for Spec {
+    type Err = UrlError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self::default_from_source_url(s.parse()?))
+    }
+}
+
 impl<'de> Deserialize<'de> for Spec {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         let url = String::deserialize(deserializer)?;
-        Ok(Spec::default_from_source_url(
-            url.parse().map_err(de::Error::custom)?,
-        ))
+        url.parse().map_err(de::Error::custom)
     }
 }
 
@@ -428,8 +441,7 @@ mod tests {
                 branch: None,
             })
             .unwrap()
-            .local
-            .unpack_dir
+            .fetch_unpack_dir()
         };
         let git = "git+https://github.com/lumen-oss/foo";
         assert_eq!(parse(git, None), Some(".".into()));
