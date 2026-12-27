@@ -137,6 +137,24 @@ fn find_git_repo(path: impl AsRef<Path>) -> Result<Repository, git2::Error> {
 }
 
 impl RockSourceTemplate {
+    pub(crate) fn new(
+        url: Option<String>,
+        dev: Option<String>,
+        file: Option<PathBuf>,
+        dir: Option<PathBuf>,
+        tag: Option<String>,
+        branch: Option<String>,
+    ) -> Self {
+        Self {
+            url,
+            dev,
+            file,
+            dir,
+            tag,
+            branch,
+        }
+    }
+
     pub(crate) fn try_generate(
         &self,
         project_root: &Path,

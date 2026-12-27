@@ -2,17 +2,19 @@ use super::platform;
 use std::{collections::HashMap, convert::Infallible, path::PathBuf};
 
 use path_slash::PathBufExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::display;
 
 /// Can be defined in a [platform-agnostic](https://github.com/luarocks/luarocks/wiki/platform-agnostic-external-dependencies) manner
-#[derive(Debug, PartialEq, Clone, Deserialize, Default)]
+#[derive(Debug, PartialEq, Clone, Deserialize, Serialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Spec {
     /// A header file, e.g. "foo.h"
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub header: Option<PathBuf>,
     /// A library file, e.g. "libfoo.so"
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub library: Option<PathBuf>,
 }
 

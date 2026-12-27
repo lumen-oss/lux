@@ -4,7 +4,7 @@ use itertools::Itertools;
 
 use miette::Diagnostic;
 use path_slash::PathExt;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_enum_str::Serialize_enum_str;
 use std::{convert::Infallible, path::PathBuf};
 use thiserror::Error;
@@ -275,19 +275,19 @@ pub(crate) mod internal {
         Command,
     }
 
-    #[derive(Debug, PartialEq, Deserialize, Default, Clone)]
+    #[derive(Debug, PartialEq, Deserialize, Serialize, Default, Clone)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub(crate) struct Spec {
         /// The test backend: "busted", "busted-nlua", "tiniest", or "command".
         /// If unset, Lux auto-detects a backend (e.g. "busted" when a ".busted"
         /// file or the "busted" dependency is present).
-        #[serde(default, rename = "type")]
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
         pub(crate) test_type: Option<Type>,
         /// Extra CLI flags to pass to the test backend.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub(crate) flags: Option<Vec<String>>,
         /// Shell command to run as the test suite. Mutually exclusive with `script`.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
             feature = "schema",
             schemars(extend("x-lux-toml-example" = r#"
@@ -299,7 +299,12 @@ pub(crate) mod internal {
         )]
         pub(crate) command: Option<String>,
         /// Lua script to run as the test suite. Mutually exclusive with `command`.
-        #[serde(default, rename = "script", alias = "lua_script")]
+        #[serde(
+            default,
+            rename = "script",
+            alias = "lua_script",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[cfg_attr(
             feature = "schema",
             schemars(extend("x-lux-toml-example" = r#"
@@ -346,6 +351,45 @@ pub(crate) mod internal {
             None => base.clone(),
         }
     }
+    impl From<super::Spec> for Spec {
+        fn from(spec: super::Spec) -> Self {
+            let mut result = Spec::default();
+            match spec {
+                super::Spec::AutoDetect => {}
+                super::Spec::Busted(busted) => {
+                    result.test_type = Some(Type::Busted);
+                    if !busted.flags.is_empty() {
+                        result.flags = Some(busted.flags);
+                    }
+                }
+                super::Spec::BustedNlua(busted) => {
+                    result.test_type = Some(Type::BustedNlua);
+                    if !busted.flags.is_empty() {
+                        result.flags = Some(busted.flags);
+                    }
+                }
+                super::Spec::Tiniest => {
+                    result.test_type = Some(Type::Tiniest);
+                }
+                super::Spec::Command(command) => {
+                    result.test_type = Some(Type::Command);
+                    result.command = Some(command.command);
+                    if !command.flags.is_empty() {
+                        result.flags = Some(command.flags);
+                    }
+                }
+                super::Spec::Script(script) => {
+                    result.test_type = Some(Type::Command);
+                    result.script = Some(script.script);
+                    if !script.flags.is_empty() {
+                        result.flags = Some(script.flags);
+                    }
+                }
+            }
+            result
+        }
+    }
+
     impl TryFrom<Spec> for super::Spec {
         type Error = DecodeError;
 

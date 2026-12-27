@@ -2,11 +2,13 @@ use crate::package;
 use std::{collections::HashMap, convert::Infallible, fmt::Display, str::FromStr};
 
 use crate::{
+    git,
     lockfile::{OptState, PinnedState},
     rockspec,
 };
 use miette::Diagnostic;
-use serde::{Deserialize, Deserializer};
+use path_slash::PathExt;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 #[derive(Error, Debug, Diagnostic)]
@@ -65,6 +67,87 @@ impl Spec {
     pub fn matches(&self, package: &package::Spec) -> bool {
         self.package_req.matches(package)
     }
+
+    fn to_toml_table(&self) -> Result<toml::value::Table, String> {
+        let mut table = toml::value::Table::new();
+        let mut is_wally = false;
+        match &self.source {
+            Some(rockspec::source::Spec::Wally(req)) => {
+                is_wally = true;
+                table.insert("wally".to_string(), toml::Value::String(req.to_string()));
+            }
+            Some(rockspec::source::Spec::Git(git)) => {
+                table.insert("git".to_string(), toml::Value::String(git.url.to_string()));
+                match &git.git_ref {
+                    Some(git::Ref::Tag(tag)) => {
+                        table.insert("rev".to_string(), toml::Value::String(tag.clone()));
+                    }
+                    Some(git::Ref::Branch(_)) => {
+                        return Err(format!(
+                            "dependency '{}' has a branch ref that cannot be represented in a manifest",
+                            self.name()
+                        ));
+                    }
+                    None => {}
+                }
+            }
+            Some(rockspec::source::Spec::File(path)) => {
+                table.insert(
+                    "path".to_string(),
+                    toml::Value::String(path.to_slash_lossy().into_owned()),
+                );
+            }
+            Some(rockspec::source::Spec::Url(_)) => {
+                return Err(format!(
+                    "dependency '{}' has a URL source that cannot be represented in a manifest",
+                    self.name()
+                ));
+            }
+            None => {}
+        }
+        if !is_wally {
+            table.insert(
+                "version".to_string(),
+                toml::Value::String(self.version_req().to_manifest_string()),
+            );
+        }
+        if self.opt.as_bool() {
+            table.insert("opt".to_string(), toml::Value::Boolean(true));
+        }
+        if self.pin.as_bool() {
+            table.insert("pin".to_string(), toml::Value::Boolean(true));
+        }
+        Ok(table)
+    }
+}
+
+impl Serialize for Spec {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.to_toml_table()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
+pub(crate) fn dependencies_to_toml(dependencies: &[Spec]) -> Result<toml::value::Table, String> {
+    let mut table = toml::value::Table::new();
+    for dependency in dependencies {
+        let value = if dependency.source().is_none()
+            && !dependency.opt().as_bool()
+            && !dependency.pin().as_bool()
+        {
+            toml::Value::String(dependency.version_req().to_manifest_string())
+        } else {
+            toml::Value::Table(dependency.to_toml_table()?)
+        };
+        if table.insert(dependency.name().to_string(), value).is_some() {
+            return Err(format!("duplicate dependency '{}'", dependency.name()));
+        }
+    }
+    Ok(table)
 }
 
 impl From<package::Name> for Spec {
@@ -159,7 +242,10 @@ pub enum Kind<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::rockspec::platform::PartialOverride;
+    use crate::rockspec::{
+        self, platform::PartialOverride, toml::lua_dependency::parse_map_to_dependency_vec_opt,
+    };
+    use crate::{git, package};
 
     use ottavino::{Closure, Executor, Fuel, Lua, Value};
     use ottavino_util::serde::from_value;
@@ -231,5 +317,62 @@ mod tests {
         }
 
         eval_lua::<Kind<Spec>>("return {}").unwrap_err();
+    }
+
+    #[test]
+    fn serialized_dependency_roundtrips_through_manifest_parser() {
+        #[derive(Deserialize)]
+        struct Manifest {
+            #[serde(deserialize_with = "parse_map_to_dependency_vec_opt")]
+            dependencies: Option<Vec<Spec>>,
+        }
+
+        let simple: Spec = "alpha 1.0".parse().unwrap();
+        let detailed = Spec::new(
+            package::Req::from_str("zeta >= 2.0").unwrap(),
+            PinnedState::from(true),
+            OptState::from(true),
+            Some(rockspec::source::Spec::File("deps/zeta".into())),
+        );
+        let mut dependencies = toml::value::Table::new();
+        dependencies.insert(
+            simple.name().to_string(),
+            toml::Value::try_from(&simple).unwrap(),
+        );
+        dependencies.insert(
+            detailed.name().to_string(),
+            toml::Value::try_from(&detailed).unwrap(),
+        );
+        let mut manifest = toml::value::Table::new();
+        manifest.insert("dependencies".into(), toml::Value::Table(dependencies));
+        let manifest: Manifest = toml::Value::Table(manifest).try_into().unwrap();
+        assert_eq!(manifest.dependencies.unwrap(), vec![simple, detailed]);
+    }
+
+    #[test]
+    fn serialized_git_dependency_rejects_branch_ref() {
+        let dependency = Spec::new(
+            package::Req::from_str("foo 1.0").unwrap(),
+            PinnedState::default(),
+            OptState::default(),
+            Some(rockspec::source::Spec::Git(git::Source {
+                url: "https://example.com/foo.git".parse().unwrap(),
+                git_ref: Some(git::Ref::Branch("main".into())),
+            })),
+        );
+        let error = toml::Value::try_from(&dependency).unwrap_err();
+        assert!(error.to_string().contains("branch"));
+
+        let tag_dependency = Spec::new(
+            package::Req::from_str("foo 1.0").unwrap(),
+            PinnedState::default(),
+            OptState::default(),
+            Some(rockspec::source::Spec::Git(git::Source {
+                url: "https://example.com/foo.git".parse().unwrap(),
+                git_ref: Some(git::Ref::Tag("v1.0".into())),
+            })),
+        );
+        let value = toml::Value::try_from(&tag_dependency).unwrap();
+        assert_eq!(value["rev"].as_str(), Some("v1.0"));
     }
 }

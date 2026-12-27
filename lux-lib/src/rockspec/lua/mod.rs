@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     hash::HasIntegrity,
-    rockspec::{lua_dependency, Rockspec},
+    rockspec::{self, lua_dependency, Rockspec},
     ROCKSPEC_FUEL_LIMIT,
 };
 
@@ -527,6 +527,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    pub fn to_lux_toml(&self) -> Result<String, rockspec::toml::Error> {
+        let manifest = rockspec::toml::Partial::try_from(self)?;
+        toml::to_string(&manifest).map_err(|err| rockspec::toml::Error::Serialize(err.to_string()))
+    }
+
     pub fn new(rockspec_content: &str) -> Result<Self, Error> {
         let source = execute_rockspec(rockspec_content, |ctx| {
             let field = ctx
@@ -1182,7 +1187,10 @@ mod tests {
         "
         .to_string();
         let rockspec = Remote::new(&rockspec_content).unwrap();
-        assert_eq!(rockspec.local.source.default.unpack_dir, Some("baz".into()));
+        assert_eq!(
+            rockspec.local.source.default.fetch_unpack_dir(),
+            Some("baz".into())
+        );
         assert_eq!(
             rockspec.local.build.default.backend,
             Some(build::backend::Spec::Make(build::backend::Make::default()))

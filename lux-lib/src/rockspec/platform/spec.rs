@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{Identifier, Overrides, PerPlatform, WithOverrides};
 use crate::rockspec;
@@ -34,6 +34,22 @@ impl Spec {
                 .collect(),
         }
         .resolve()
+    }
+}
+
+impl Serialize for Spec {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut table = toml::value::Table::new();
+        for (identifier, overrides) in &self.entries {
+            table.insert(
+                identifier.to_string(),
+                toml::Value::try_from(overrides).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        table.serialize(serializer)
     }
 }
 
@@ -159,5 +175,54 @@ mod tests {
                 prop_assert_eq!(resolved.get(&identifier).wrap_bin_scripts, expected);
             }
         }
+
+        #[test]
+        fn serialized_spec_roundtrip(
+            selected in prop::collection::vec((unrelated_identifier_strategy(), any::<bool>()), 0..=5),
+        ) {
+            let entries: HashMap<_, _> = selected
+                .into_iter()
+                .map(|(identifier, wrap_bin_scripts)| {
+                    (
+                        identifier,
+                        Overrides {
+                            deploy: Some(deploy::Spec { wrap_bin_scripts }),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            let spec = Spec { entries };
+            let value = toml::Value::try_from(&spec).unwrap();
+            let restored: Spec = value.try_into().unwrap();
+            prop_assert_eq!(restored, spec);
+        }
+    }
+
+    #[test]
+    fn serialized_spec_roundtrips() {
+        let spec = Spec {
+            entries: HashMap::from([
+                (
+                    Identifier::Linux,
+                    Overrides {
+                        deploy: Some(deploy::Spec {
+                            wrap_bin_scripts: false,
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    Identifier::Windows,
+                    Overrides {
+                        dependencies: Some(vec!["busted 2.0".parse().unwrap()]),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        };
+        let value = toml::Value::try_from(&spec).unwrap();
+        let restored: Spec = value.try_into().unwrap();
+        assert_eq!(restored, spec);
     }
 }

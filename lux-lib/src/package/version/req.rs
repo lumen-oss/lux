@@ -4,7 +4,7 @@ use html_escape::decode_html_entities;
 use itertools::Itertools;
 use miette::Diagnostic;
 use semver::{Comparator, Error as SemverError, Op};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use super::{
@@ -211,6 +211,14 @@ impl VersionReq {
         matches!(self, VersionReq::Any)
     }
 
+    pub(crate) fn to_manifest_string(&self) -> String {
+        if self.is_any() {
+            "*".to_string()
+        } else {
+            self.to_string()
+        }
+    }
+
     /// Returns true if this requirement pins the Luau dialect (`lua = "luau"`).
     pub fn is_luau(&self) -> bool {
         matches!(self, VersionReq::StringVer(req) if req == "luau")
@@ -243,6 +251,15 @@ impl Display for VersionReq {
             VersionReq::StringVer(name_req) => write!(f, "=={}", name_req),
             VersionReq::Any => f.write_str("any"),
         }
+    }
+}
+
+impl Serialize for VersionReq {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_manifest_string())
     }
 }
 
@@ -388,4 +405,27 @@ fn parse_pessimistic_version_constraint(version_constraint: String) -> Result<St
     };
 
     Ok(format!(">= {min_version}, < {max_version}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_serialized_version_reqs() {
+        for input in [
+            "*",
+            "==1.2.3",
+            ">=1.0, <2.0",
+            "~=1.5",
+            "scm",
+            "dev",
+            "custom-version",
+        ] {
+            let req: VersionReq = input.parse().unwrap();
+            let value = toml::Value::try_from(&req).unwrap();
+            let restored: VersionReq = value.try_into().unwrap();
+            assert_eq!(restored, req);
+        }
+    }
 }

@@ -1,5 +1,7 @@
 //! Conversion from the Lua-facing build spec to the public one.
 
+use serde::{Serialize, Serializer};
+
 use super::super::platform;
 use super::super::platform::PartialOverride;
 
@@ -321,6 +323,406 @@ location = "libs/tree-sitter-haskell"
         schemars(with = "Option<std::collections::BTreeMap<String, String>>")
     )]
     pub(crate) queries: Option<HashMap<PathBuf, String>>,
+}
+
+impl Spec {
+    fn path_value(path: &PathBuf) -> toml::Value {
+        toml::Value::String(path.to_slash_lossy().into_owned())
+    }
+
+    fn string_map_value(map: &HashMap<String, String>) -> toml::Value {
+        let mut table = toml::value::Table::new();
+        for (key, value) in map {
+            table.insert(key.clone(), toml::Value::String(value.clone()));
+        }
+        toml::Value::Table(table)
+    }
+
+    pub(crate) fn to_toml_value(&self) -> Result<toml::Value, String> {
+        let mut table = toml::value::Table::new();
+        if let Some(build_type) = &self.build_type {
+            table.insert(
+                "type".to_string(),
+                toml::Value::String(build_type.to_string()),
+            );
+        }
+        if let Some(modules) = &self.builtin_spec {
+            let mut module_table = toml::value::Table::new();
+            for (key, spec) in modules {
+                let key = match key {
+                    serde_util::LuaTableKey::StringKey(key) => key.clone(),
+                    serde_util::LuaTableKey::IntKey(_) => match spec.infer_module() {
+                        Ok(Some(module)) => module.as_str().to_string(),
+                        Ok(None) => {
+                            return Err(
+                                "module lists cannot be represented in a Lux manifest".to_string()
+                            );
+                        }
+                        Err(err) => return Err(err.to_string()),
+                    },
+                };
+                if module_table
+                    .insert(key.clone(), spec.to_toml_value())
+                    .is_some()
+                {
+                    return Err(format!("duplicate module '{key}' in build.modules"));
+                }
+            }
+            table.insert("modules".to_string(), toml::Value::Table(module_table));
+        }
+        if let Some(makefile) = &self.makefile {
+            table.insert("makefile".to_string(), Self::path_value(makefile));
+        }
+        if let Some(value) = &self.make_build_target {
+            table.insert(
+                "build_target".to_string(),
+                toml::Value::String(value.clone()),
+            );
+        }
+        if let Some(value) = self.build_pass {
+            table.insert("build_pass".to_string(), toml::Value::Boolean(value));
+        }
+        if let Some(value) = &self.make_install_target {
+            table.insert(
+                "install_target".to_string(),
+                toml::Value::String(value.clone()),
+            );
+        }
+        if let Some(value) = self.install_pass {
+            table.insert("install_pass".to_string(), toml::Value::Boolean(value));
+        }
+        if let Some(map) = &self.make_build_variables {
+            table.insert("build_variables".to_string(), Self::string_map_value(map));
+        }
+        if let Some(map) = &self.make_install_variables {
+            table.insert("install_variables".to_string(), Self::string_map_value(map));
+        }
+        if let Some(map) = &self.variables {
+            table.insert("variables".to_string(), Self::string_map_value(map));
+        }
+        if let Some(content) = &self.cmake_lists_content {
+            table.insert("cmake".to_string(), toml::Value::String(content.clone()));
+        }
+        if let Some(command) = &self.build_command {
+            table.insert(
+                "build_command".to_string(),
+                toml::Value::String(command.clone()),
+            );
+        }
+        if let Some(command) = &self.install_command {
+            table.insert(
+                "install_command".to_string(),
+                toml::Value::String(command.clone()),
+            );
+        }
+        if let Some(install) = &self.install {
+            let install = install.to_toml_table()?;
+            if !install.is_empty() {
+                table.insert("install".to_string(), toml::Value::Table(install));
+            }
+        }
+        if let Some(directories) = &self.copy_directories {
+            if !directories.is_empty() {
+                table.insert(
+                    "copy_directories".to_string(),
+                    toml::Value::Array(directories.iter().map(Self::path_value).collect()),
+                );
+            }
+        }
+        if let Some(patches) = &self.patches {
+            if !patches.is_empty() {
+                let mut patch_table = toml::value::Table::new();
+                for (path, content) in patches {
+                    patch_table.insert(
+                        path.to_slash_lossy().into_owned(),
+                        toml::Value::String(content.clone()),
+                    );
+                }
+                table.insert("patches".to_string(), toml::Value::Table(patch_table));
+            }
+        }
+        if let Some(value) = &self.target_path {
+            table.insert("target_path".to_string(), Self::path_value(value));
+        }
+        if let Some(value) = self.default_features {
+            table.insert("default_features".to_string(), toml::Value::Boolean(value));
+        }
+        if let Some(features) = &self.features {
+            if !features.is_empty() {
+                table.insert(
+                    "features".to_string(),
+                    toml::Value::Array(
+                        features
+                            .iter()
+                            .map(|feature| toml::Value::String(feature.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        if let Some(args) = &self.cargo_extra_args {
+            if !args.is_empty() {
+                table.insert(
+                    "cargo_extra_args".to_string(),
+                    toml::Value::Array(
+                        args.iter()
+                            .map(|arg| toml::Value::String(arg.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        if let Some(package) = &self.package {
+            table.insert("package".to_string(), toml::Value::String(package.clone()));
+        }
+        if let Some(include) = &self.include {
+            if !include.is_empty() {
+                let mut include_table = toml::value::Table::new();
+                for (key, value) in include {
+                    let key = match key {
+                        serde_util::LuaTableKey::StringKey(key) => key.clone(),
+                        serde_util::LuaTableKey::IntKey(_) => value.to_slash_lossy().into_owned(),
+                    };
+                    if include_table
+                        .insert(key.clone(), Self::path_value(value))
+                        .is_some()
+                    {
+                        return Err(format!("duplicate include path '{key}' in build.include"));
+                    }
+                }
+                table.insert("include".to_string(), toml::Value::Table(include_table));
+            }
+        }
+        if let Some(lang) = &self.lang {
+            table.insert("lang".to_string(), toml::Value::String(lang.clone()));
+        }
+        if let Some(parser) = self.parser {
+            table.insert("parser".to_string(), toml::Value::Boolean(parser));
+        }
+        if let Some(generate) = self.generate {
+            table.insert("generate".to_string(), toml::Value::Boolean(generate));
+        }
+        if let Some(location) = &self.location {
+            table.insert("location".to_string(), Self::path_value(location));
+        }
+        if let Some(queries) = &self.queries {
+            if !queries.is_empty() {
+                let mut query_table = toml::value::Table::new();
+                for (path, content) in queries {
+                    query_table.insert(
+                        path.to_slash_lossy().into_owned(),
+                        toml::Value::String(content.clone()),
+                    );
+                }
+                table.insert("queries".to_string(), toml::Value::Table(query_table));
+            }
+        }
+        Ok(toml::Value::Table(table))
+    }
+}
+
+impl Serialize for Spec {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.to_toml_value()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
+impl TryFrom<super::Spec> for Spec {
+    type Error = String;
+
+    fn try_from(build: super::Spec) -> Result<Self, Self::Error> {
+        let mut result = Spec {
+            build_type: Some(Type::None),
+            builtin_spec: None,
+            makefile: None,
+            make_build_target: None,
+            build_pass: None,
+            make_install_target: None,
+            install_pass: None,
+            make_build_variables: None,
+            make_install_variables: None,
+            variables: None,
+            cmake_lists_content: None,
+            build_command: None,
+            install_command: None,
+            install: if build.install.to_toml_table()?.is_empty() {
+                None
+            } else {
+                Some(build.install)
+            },
+            copy_directories: if build.copy_directories.is_empty() {
+                None
+            } else {
+                Some(build.copy_directories)
+            },
+            patches: if build.patches.is_empty() {
+                None
+            } else {
+                Some(build.patches)
+            },
+            target_path: None,
+            default_features: None,
+            features: None,
+            cargo_extra_args: None,
+            package: None,
+            include: None,
+            lang: None,
+            parser: None,
+            generate: None,
+            location: None,
+            queries: None,
+        };
+
+        match build.backend {
+            Some(super::backend::Spec::Builtin(builtin)) => {
+                result.build_type = Some(Type::Builtin);
+                result.builtin_spec = Some(
+                    builtin
+                        .modules
+                        .into_iter()
+                        .map(|(module, spec)| {
+                            (
+                                serde_util::LuaTableKey::StringKey(module.as_str().to_string()),
+                                spec.into(),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            Some(super::backend::Spec::Make(make)) => {
+                result.build_type = Some(Type::Make);
+                let default = super::backend::Make::default();
+                if make.makefile != default.makefile {
+                    result.makefile = Some(make.makefile);
+                }
+                if make.build_target.is_some() {
+                    result.make_build_target = make.build_target;
+                }
+                if make.build_pass != default.build_pass {
+                    result.build_pass = Some(make.build_pass);
+                }
+                if make.install_target != default.install_target {
+                    result.make_install_target = Some(make.install_target);
+                }
+                if make.install_pass != default.install_pass {
+                    result.install_pass = Some(make.install_pass);
+                }
+                if !make.build_variables.is_empty() {
+                    result.make_build_variables = Some(make.build_variables);
+                }
+                if !make.install_variables.is_empty() {
+                    result.make_install_variables = Some(make.install_variables);
+                }
+                if !make.variables.is_empty() {
+                    result.variables = Some(make.variables);
+                }
+            }
+            Some(super::backend::Spec::CMake(cmake)) => {
+                result.build_type = Some(Type::CMake);
+                result.cmake_lists_content = cmake.cmake_lists_content;
+                if !cmake.build_pass {
+                    result.build_pass = Some(false);
+                }
+                if !cmake.install_pass {
+                    result.install_pass = Some(false);
+                }
+                if !cmake.variables.is_empty() {
+                    result.variables = Some(cmake.variables);
+                }
+            }
+            Some(super::backend::Spec::Command(command)) => {
+                result.build_type = Some(Type::Command);
+                result.build_command = command.build_command;
+                result.install_command = command.install_command;
+            }
+            Some(super::backend::Spec::LuaRock(backend)) => {
+                result.build_type = Some(Type::LuaRock(backend));
+            }
+            Some(super::backend::Spec::RustMlua(rust_mlua)) => {
+                result.build_type = Some(Type::RustMlua);
+                result.builtin_spec = Some(
+                    rust_mlua
+                        .modules
+                        .into_iter()
+                        .map(|(module, library)| {
+                            (
+                                serde_util::LuaTableKey::StringKey(module),
+                                ModuleSpec::SourcePath(PathBuf::from(rust_library_name(&library))),
+                            )
+                        })
+                        .collect(),
+                );
+                if rust_mlua.target_path.as_path() != Path::new("target") {
+                    result.target_path = Some(rust_mlua.target_path);
+                }
+                if !rust_mlua.default_features {
+                    result.default_features = Some(false);
+                }
+                if !rust_mlua.features.is_empty() {
+                    result.features = Some(rust_mlua.features);
+                }
+                if !rust_mlua.cargo_extra_args.is_empty() {
+                    result.cargo_extra_args = Some(rust_mlua.cargo_extra_args);
+                }
+                if !rust_mlua.include.is_empty() {
+                    result.include = Some(
+                        rust_mlua
+                            .include
+                            .into_iter()
+                            .map(|(source, destination)| {
+                                (
+                                    serde_util::LuaTableKey::StringKey(
+                                        source.to_string_lossy().into_owned(),
+                                    ),
+                                    destination,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            Some(super::backend::Spec::RustBinary(rust_binary)) => {
+                result.build_type = Some(Type::RustBinary);
+                result.package = rust_binary.package;
+                if !rust_binary.features.is_empty() {
+                    result.features = Some(rust_binary.features);
+                }
+            }
+            Some(super::backend::Spec::TreesitterParser(parser)) => {
+                result.build_type = Some(Type::TreesitterParser);
+                result.lang = Some(parser.lang);
+                if !parser.parser {
+                    result.parser = Some(false);
+                }
+                if parser.generate {
+                    result.generate = Some(true);
+                }
+                result.location = parser.location;
+                if !parser.queries.is_empty() {
+                    result.queries = Some(parser.queries);
+                }
+            }
+            Some(super::backend::Spec::Source) => {
+                result.build_type = Some(Type::Source);
+            }
+            None => {
+                result.build_type = Some(Type::None);
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn rust_library_name(path: &std::path::Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    name.strip_prefix(std::env::consts::DLL_PREFIX)
+        .unwrap_or(&name)
+        .to_string()
 }
 
 impl platform::PartialOverride for Spec {
