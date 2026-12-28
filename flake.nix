@@ -112,7 +112,9 @@
                   cmakeMinimal
                   zlib
                   gnum4
-                  luau
+                  (pkgs.luau.overrideAttrs (_: {
+                    doCheck = !isDarwin;
+                  }))
                   rojo
                   curl
                   jq

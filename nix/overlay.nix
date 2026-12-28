@@ -112,7 +112,7 @@
 
     buildInputs = [
       openssl
-      libgit2
+      libgit2_2
       gnupg
       libgpg-error
       gpgme
