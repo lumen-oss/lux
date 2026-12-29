@@ -61,6 +61,22 @@ fn create_packed_rock(path: &Path, pkg_name: &str, version: &str, rockspec: &str
     std::fs::write(path, buf).unwrap();
 }
 
+fn current_platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macosx",
+        other => other,
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
+fn other_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "linux-x86_64"
+    } else {
+        "win32-x86_64"
+    }
+}
+
 #[test]
 fn install_all_rock() {
     let tree_dir = TempDir::new().unwrap();
@@ -100,6 +116,7 @@ fn install_all_rock() {
     assert!(layout.rockspec_path().is_file());
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn install_binary_rock_without_rebuilding() {
     let tree_dir = TempDir::new().unwrap();
@@ -337,4 +354,191 @@ fn reject_src_rock_path() {
         !stderr.contains("unknown subcommand") && stderr.contains("source rocks (.src.rock)"),
         "expected stderr to reject .src.rock path, got:\n{stderr}"
     );
+}
+
+#[test]
+fn reject_renamed_src_rock_by_contents() {
+    let tree_dir = TempDir::new().unwrap();
+    let work_dir = TempDir::new().unwrap();
+    let renamed = work_dir.child("renamed.rock");
+    std::fs::copy(test_resource("luatest-0.2-1.src.rock"), renamed.path()).unwrap();
+
+    let output = Command::new(lx_bin())
+        .args([
+            "--no-progress",
+            "--lua-version",
+            "5.1",
+            "--tree",
+            tree_dir.path().to_str().unwrap(),
+            "install-rock",
+            renamed.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("source rocks (.src.rock)"),
+        "expected stderr to reject renamed source rock by contents, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn install_binary_rock_with_src_rock_filename() {
+    let tree_dir = TempDir::new().unwrap();
+    let work_dir = TempDir::new().unwrap();
+    let misnamed = work_dir.child("something.src.rock");
+    std::fs::copy(
+        test_resource("sample-project-0.1.0-1.all.rock"),
+        misnamed.path(),
+    )
+    .unwrap();
+
+    let output = Command::new(lx_bin())
+        .args([
+            "--no-progress",
+            "--lua-version",
+            "5.1",
+            "--tree",
+            tree_dir.path().to_str().unwrap(),
+            "install-rock",
+            misnamed.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "binary rock named .src.rock should be classified by contents and installed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let tree = open_tree(tree_dir.path(), lua::Version::Lua51);
+    let lockfile = tree.lockfile().unwrap();
+    let pkg = lockfile
+        .entrypoint(&package::Name::from("sample-project"))
+        .expect("sample-project should be recorded as an entrypoint in lux.lock");
+    assert_eq!(pkg.version().to_string(), "0.1.0-1");
+}
+
+#[test]
+fn install_rock_records_local_source_in_lockfile() {
+    let tree_dir = TempDir::new().unwrap();
+    let rock = test_resource("sample-project-0.1.0-1.all.rock");
+
+    let output = Command::new(lx_bin())
+        .args([
+            "--no-progress",
+            "--lua-version",
+            "5.1",
+            "--tree",
+            tree_dir.path().to_str().unwrap(),
+            "install-rock",
+            rock.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "lx install-rock failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let tree = open_tree(tree_dir.path(), lua::Version::Lua51);
+    let lockfile_path = tree.root().join("lux.lock");
+    let raw_lockfile = std::fs::read_to_string(&lockfile_path).unwrap();
+    assert!(
+        !raw_lockfile.contains("file://"),
+        "lux.lock should not contain a file:// URL:\n{raw_lockfile}"
+    );
+
+    let parsed: serde_json::Value = serde_json::from_str(&raw_lockfile).unwrap();
+    let rocks = parsed["rocks"].as_object().unwrap();
+    let entry = rocks
+        .values()
+        .find(|value| value["name"] == "sample-project")
+        .expect("sample-project entry should exist in lux.lock");
+    assert_eq!(entry["source"], "local");
+    assert!(
+        entry.get("source_url").is_none(),
+        "local binary rock should not record a source_url:\n{entry}"
+    );
+}
+
+#[test]
+fn reject_mismatched_platform_rock() {
+    let tree_dir = TempDir::new().unwrap();
+    let work_dir = TempDir::new().unwrap();
+    let other = other_platform();
+    let current = current_platform();
+    let mismatched = work_dir.child(format!("sample-project-0.1.0-1.{other}.rock"));
+    std::fs::copy(
+        test_resource("sample-project-0.1.0-1.all.rock"),
+        mismatched.path(),
+    )
+    .unwrap();
+
+    let output = Command::new(lx_bin())
+        .args([
+            "--no-progress",
+            "--lua-version",
+            "5.1",
+            "--tree",
+            tree_dir.path().to_str().unwrap(),
+            "install-rock",
+            mismatched.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(other) && stderr.contains(&current),
+        "expected stderr to mention both '{other}' and '{current}', got:\n{stderr}"
+    );
+}
+
+#[test]
+fn install_current_platform_rock() {
+    let tree_dir = TempDir::new().unwrap();
+    let work_dir = TempDir::new().unwrap();
+    let current = current_platform();
+    let matching = work_dir.child(format!("sample-project-0.1.0-1.{current}.rock"));
+    std::fs::copy(
+        test_resource("sample-project-0.1.0-1.all.rock"),
+        matching.path(),
+    )
+    .unwrap();
+
+    let output = Command::new(lx_bin())
+        .args([
+            "--no-progress",
+            "--lua-version",
+            "5.1",
+            "--tree",
+            tree_dir.path().to_str().unwrap(),
+            "install-rock",
+            matching.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "lx install-rock failed for current platform '{current}':\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let tree = open_tree(tree_dir.path(), lua::Version::Lua51);
+    let lockfile = tree.lockfile().unwrap();
+    let pkg = lockfile
+        .entrypoint(&package::Name::from("sample-project"))
+        .expect("sample-project should be recorded as an entrypoint in lux.lock");
+    assert_eq!(pkg.version().to_string(), "0.1.0-1");
 }

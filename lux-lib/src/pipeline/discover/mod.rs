@@ -6,7 +6,6 @@ use crate::remote;
 use crate::rockspec;
 use bytes::Bytes;
 use std::path::PathBuf;
-use url::Url;
 
 use bon::Builder;
 use miette::Diagnostic;
@@ -66,17 +65,13 @@ impl FoundPackage {
 
     /// Builds a discovered package from a local packed rock.
     ///
-    /// The source is a binary rock so the install pipeline unpacks `rock_bytes`
-    /// instead of building the package. Runtime dependencies still come from
-    /// the rockspec. `source_url` is the `file://` URL of the packed rock.
-    pub(crate) fn from_packed_rock(
-        rockspec: rockspec::lua::Remote,
-        rock_bytes: Bytes,
-        source_url: Url,
-    ) -> Self {
+    /// The source is local with a packed rock archive so the install pipeline
+    /// unpacks `rock_bytes` instead of building the package. Runtime
+    /// dependencies still come from the rockspec.
+    pub(crate) fn from_packed_rock(rockspec: rockspec::lua::Remote, rock_bytes: Bytes) -> Self {
         let remote = remote::Package::new(
             package::Spec::new(rockspec.package().clone(), rockspec.version().clone()),
-            remote::package::Source::LuarocksBinaryRock(source_url),
+            remote::package::Source::Local,
             None,
         );
         Self {

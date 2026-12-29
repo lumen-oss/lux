@@ -276,8 +276,12 @@ impl Resolver {
     fn on_discovered(&mut self, key: RequestKey, spec: install::Spec, found: FoundPackage) {
         let section = key.section;
         let is_binary = matches!(
-            found.remote.source,
-            remote::package::Source::LuarocksBinaryRock(_)
+            (&found.remote.source, &found.artifact),
+            (remote::package::Source::LuarocksBinaryRock(_), _)
+                | (
+                    remote::package::Source::Local,
+                    Some(PackageSource::Archive(_))
+                )
         );
         let constraint = spec
             .constraint

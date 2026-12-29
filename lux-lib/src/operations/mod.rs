@@ -30,7 +30,7 @@ pub use exec::Exec;
 pub use fetch::FetchSrc;
 pub use generate_lockfile::GenerateLockfile;
 pub use install_project::InstallProject;
-pub use install_rock::{read_packed_rockspec, InstallRock};
+pub use install_rock::InstallRock;
 pub use install_rockspec::InstallRockspec;
 pub use pack::Pack;
 pub use resolve::Dependencies;

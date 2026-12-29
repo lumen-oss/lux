@@ -135,8 +135,13 @@ async fn materialise(
 
     let (package, artifact, temp_dir) = match artifact {
         Some(PackageSource::Archive(bytes)) => match &source {
-            remote::package::Source::LuarocksBinaryRock(url) => {
-                let binary_url = url.clone();
+            remote::package::Source::LuarocksBinaryRock(_) | remote::package::Source::Local => {
+                let binary_source_url = match &source {
+                    remote::package::Source::LuarocksBinaryRock(url) => {
+                        Some(RemotePackageSourceUrl::Url { url: url.clone() })
+                    }
+                    _ => None,
+                };
                 let rockspec_hash = rockspec
                     .hash()
                     .await
@@ -149,12 +154,7 @@ async fn materialise(
                     rockspec: rockspec_hash,
                     source: source_hash,
                 };
-                let package = LockedPackage::new(
-                    spec,
-                    source,
-                    Some(RemotePackageSourceUrl::Url { url: binary_url }),
-                    hashes,
-                );
+                let package = LockedPackage::new(spec, source, binary_source_url, hashes);
                 (package, PackageSource::Archive(bytes), None)
             }
             _ => {
