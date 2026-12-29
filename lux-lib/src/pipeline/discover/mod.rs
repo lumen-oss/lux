@@ -63,11 +63,6 @@ impl FoundPackage {
         }
     }
 
-    /// Builds a discovered package from a local packed rock.
-    ///
-    /// The source is local with a packed rock archive so the install pipeline
-    /// unpacks `rock_bytes` instead of building the package. Runtime
-    /// dependencies still come from the rockspec.
     pub(crate) fn from_packed_rock(rockspec: rockspec::lua::Remote, rock_bytes: Bytes) -> Self {
         let remote = remote::Package::new(
             package::Spec::new(rockspec.package().clone(), rockspec.version().clone()),

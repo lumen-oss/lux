@@ -9,7 +9,7 @@ pub struct InstallRock {
     /// The path to the packed `.rock` file to install.
     rock_path: PathBuf,
 
-    /// Whether to pin the installed package and dependencies.
+    /// Whether to pin the installed dependencies.
     #[arg(long)]
     pin: bool,
 }
