@@ -681,6 +681,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_packages_must_satisfy_version_requirements() {
+        for (requirement, is_satisfied) in [("d >= 1.0.0", true), ("d >= 2.0.0", false)] {
+            let packages = local_packages(&[rockspec("a", &[requirement]), rockspec("d", &[])]);
+
+            let result = Resolver::with_max_concurrent(packages, test_config(), 8, HashMap::new())
+                .run(roots(install_spec("a")))
+                .await;
+
+            assert_eq!(result.is_ok(), is_satisfied, "{requirement}");
+        }
+    }
+
+    #[tokio::test]
     async fn cyclic_dependencies_are_rejected() {
         let packages = local_packages(&[rockspec("a", &["b"]), rockspec("b", &["a"])]);
 

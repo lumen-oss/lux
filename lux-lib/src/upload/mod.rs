@@ -82,6 +82,54 @@ where
     }
 }
 
+/// Prepares a project's rockspec for upload, without uploading it.
+/// The rockspec gets the first specrev that is not on the server yet.
+#[derive(Builder)]
+#[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
+pub struct PrepareProject<'a> {
+    project: &'a Project,
+    api_key: Option<ApiKey>,
+    config: &'a Config,
+    package_db: &'a PackageDB,
+}
+
+impl<State> PrepareProjectBuilder<'_, State>
+where
+    State: prepare_project_builder::State + prepare_project_builder::IsComplete,
+{
+    /// Returns the rockspec to upload with [`PreparedUpload`].
+    pub async fn prepare(self) -> Result<PreparedRockspec, Error> {
+        let args = self._build();
+        let api_key = args.api_key.map_or_else(ApiKey::new, Ok)?;
+        prepare_project(args.project, &api_key, args.config, args.package_db).await
+    }
+}
+
+/// An uploader for a rockspec that was prepared with [`PrepareProject`].
+#[derive(Builder)]
+#[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
+pub struct PreparedUpload<'a> {
+    rockspec: PreparedRockspec,
+    api_key: Option<ApiKey>,
+    tfa_code: Option<String>,
+    #[cfg(feature = "gpgme")]
+    sign_protocol: SignatureProtocol,
+    config: &'a Config,
+    #[builder(default)]
+    mode: Mode,
+}
+
+impl<State> PreparedUploadBuilder<'_, State>
+where
+    State: prepared_upload_builder::State + prepared_upload_builder::IsComplete,
+{
+    /// Upload the rockspec to a luarocks server.
+    pub async fn upload_to_luarocks(self) -> Result<PreparedRockspec, Error> {
+        let args = self._build();
+        upload_prepared(args).await
+    }
+}
+
 /// An uploader for an existing `.rockspec` file.
 #[derive(Builder)]
 #[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
@@ -314,42 +362,69 @@ impl From<SignatureProtocol> for gpgme::Protocol {
     }
 }
 
+async fn upload_from_project(args: ProjectUpload<'_>) -> Result<PreparedRockspec, Error> {
+    let api_key = args.api_key.unwrap_or(ApiKey::new()?);
+    let rockspec = prepare_project(args.project, &api_key, args.config, args.package_db).await?;
+
+    let upload = PreparedUpload::new()
+        .rockspec(rockspec)
+        .api_key(api_key)
+        .maybe_tfa_code(args.tfa_code)
+        .config(args.config)
+        .mode(args.mode);
+    #[cfg(feature = "gpgme")]
+    let upload = upload.sign_protocol(args.sign_protocol);
+
+    upload.upload_to_luarocks().await
+}
+
+#[tracing::instrument(
+    name = "Preparing",
+    level = "info",
+    skip_all,
+    fields(project = project.toml().package().to_string()),
+)]
+async fn prepare_project(
+    project: &Project,
+    api_key: &ApiKey,
+    config: &Config,
+    package_db: &PackageDB,
+) -> Result<PreparedRockspec, Error> {
+    let client = config.https_client()?;
+
+    check::tool::ensure_version(client, config.server()).await?;
+    check::user::ensure(client, api_key, config.server()).await?;
+
+    let (rockspec, content) =
+        helpers::generate_rockspec(project, client, api_key, config, package_db).await?;
+
+    Ok(PreparedRockspec {
+        package: rockspec.package().clone(),
+        version: rockspec.version().clone(),
+        content,
+    })
+}
+
 #[tracing::instrument(
     name = "Uploading",
     level = "info",
     skip_all,
-    fields(project = args.project.toml().package().to_string()),
+    fields(package = args.rockspec.package.to_string()),
 )]
-async fn upload_from_project(args: ProjectUpload<'_>) -> Result<PreparedRockspec, Error> {
-    let project = args.project;
-    let api_key = args.api_key.unwrap_or(ApiKey::new()?);
-    let config = args.config;
-    let package_db = args.package_db;
-
-    let client = config.https_client()?;
-
-    check::tool::ensure_version(client, config.server()).await?;
-    check::user::ensure(client, &api_key, config.server()).await?;
-
-    let (rockspec, rockspec_content) =
-        helpers::generate_rockspec(project, client, &api_key, config, package_db).await?;
-
+async fn upload_prepared(args: PreparedUpload<'_>) -> Result<PreparedRockspec, Error> {
+    let api_key = args.api_key.map_or_else(ApiKey::new, Ok)?;
     #[cfg(feature = "gpgme")]
     let protocol = args.sign_protocol;
     #[cfg(not(feature = "gpgme"))]
     let protocol = SignatureProtocol::None;
 
-    let signed = sign_rockspec(&rockspec_content, protocol)?;
+    let signed = sign_rockspec(&args.rockspec.content, protocol)?;
 
     upload_rockspec_content(
-        config,
-        client,
+        args.config,
+        args.config.https_client()?,
         &api_key,
-        PreparedRockspec {
-            package: rockspec.package().clone(),
-            version: rockspec.version().clone(),
-            content: rockspec_content,
-        },
+        args.rockspec,
         signed,
         args.tfa_code,
         args.mode,
@@ -412,7 +487,7 @@ async fn upload_from_rockspec(args: RockspecUpload<'_>) -> Result<PreparedRocksp
     .await
 }
 
-/// The rockspec that was or would have been uploaded.
+/// A rockspec that is ready to be uploaded, or that was or would have been uploaded.
 #[derive(Debug)]
 pub struct PreparedRockspec {
     pub package: package::Name,
@@ -619,7 +694,7 @@ mod test {
     use crate::config;
     use crate::lua;
     use assert_fs::prelude::*;
-    use httptest::matchers::{contains, request};
+    use httptest::matchers::{contains, matches, request};
     use httptest::responders::{json_encoded, status_code, Responder};
     use httptest::{Expectation, Server};
     use serial_test::serial;
@@ -847,6 +922,83 @@ type = "builtin"
         .unwrap();
 
         assert_eq!(rockspec.version().to_string(), "1.0.0-3");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_prepared_rockspec_is_uploaded_with_its_specrev() {
+        let server = Server::run();
+        expect_tool_version(&server, TOOL_VERSION);
+        expect_status(&server, 200);
+        let (_project_dir, _config_dir, project, config, package_db) = ready(&server).await;
+
+        // 1.0.0-1 is already on the server, with a different source.
+        let published = project
+            .toml()
+            .into_remote(Some(1u16.into()))
+            .unwrap()
+            .to_lua_remote_rockspec_string()
+            .unwrap()
+            .replace("https://example.com/foo.zip", "https://example.com/old.zip");
+        for (version, response) in [
+            (
+                "1.0.0-1",
+                serde_json::json!({ "module": {}, "version": {} }),
+            ),
+            ("1.0.0-2", serde_json::json!({})),
+        ] {
+            server.expect(
+                Expectation::matching(httptest::matchers::all_of![
+                    request::path(CHECK_ROCKSPEC_PATH),
+                    request::query(httptest::matchers::url_decoded(contains((
+                        "version", version,
+                    )))),
+                ])
+                .respond_with(json_encoded(response)),
+            );
+        }
+        server.expect(
+            Expectation::matching(request::path("/manifest-5.1.zip"))
+                .respond_with(status_code(404)),
+        );
+        server.expect(
+            Expectation::matching(request::path("/manifest-5.1")).respond_with(
+                status_code(200)
+                    .body(r#"repository = { foo = { ["1.0.0-1"] = { { arch = "rockspec" } } } }"#),
+            ),
+        );
+        server.expect(
+            Expectation::matching(request::path("/foo-1.0.0-1.rockspec"))
+                .respond_with(status_code(200).body(published)),
+        );
+
+        let prepared = PrepareProject::new()
+            .project(&project)
+            .config(&config)
+            .api_key(ApiKey::from(API_KEY))
+            .package_db(&package_db)
+            .prepare()
+            .await
+            .unwrap();
+        assert_eq!(prepared.version.to_string(), "1.0.0-2");
+        let content = prepared.content.clone();
+
+        // Nothing has been uploaded so far. The upload uses the prepared rockspec unchanged.
+        server.expect(
+            Expectation::matching(httptest::matchers::all_of![
+                request::path(UPLOAD_PATH),
+                request::body(matches(r#"version = "1\.0\.0-2""#)),
+            ])
+            .respond_with(status_code(200)),
+        );
+        let upload = PreparedUpload::new()
+            .rockspec(prepared)
+            .config(&config)
+            .api_key(ApiKey::from(API_KEY));
+        #[cfg(feature = "gpgme")]
+        let upload = upload.sign_protocol(SignatureProtocol::None);
+        let uploaded = upload.upload_to_luarocks().await.unwrap();
+        assert_eq!(uploaded.content, content);
     }
 
     #[tokio::test]

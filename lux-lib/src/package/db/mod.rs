@@ -97,7 +97,7 @@ impl Provider {
         match self {
             Self::Local(packages) => Ok(packages
                 .iter()
-                .find(|found| found.remote.spec.name() == package_req.name())
+                .find(|found| package_req.matches(&found.remote.spec))
                 .map(|found| found.remote.clone())),
             Self::Lockfile(locks) => Ok(locks
                 .iter()
@@ -118,7 +118,7 @@ impl Provider {
         match self {
             Self::Local(packages) => Ok(packages
                 .iter()
-                .find(|package| package.remote.spec.name() == spec.package.name())
+                .find(|package| spec.package.matches(&package.remote.spec))
                 .cloned()),
             Self::Lockfile(_) | Self::Manifest(_) => Ok(None),
         }

@@ -75,12 +75,11 @@ where
             .rockspecs
             .iter()
             .map(|rockspec| {
-                install::Spec::new(
-                    package::Req::from(rockspec.package().clone()),
-                    tree::EntryType::Entrypoint,
-                )
-                .build_behaviour(build::Behaviour::Force)
-                .build()
+                let package =
+                    package::Spec::new(rockspec.package().clone(), rockspec.version().clone());
+                install::Spec::new(package.into_package_req(), tree::EntryType::Entrypoint)
+                    .build_behaviour(build::Behaviour::Force)
+                    .build()
             })
             .collect_vec();
         let roots = args
@@ -107,14 +106,20 @@ mod tests {
         prelude::{PathChild, PathCreateDir},
         TempDir,
     };
+    use httptest::{
+        matchers::{matches, request},
+        responders::status_code,
+        Expectation, Server,
+    };
+    use url::Url;
 
     use crate::config;
 
-    fn rockspec(package: &str, dependencies: &str) -> rockspec::lua::Remote {
+    fn rockspec(package: &str, version: &str, dependencies: &str) -> rockspec::lua::Remote {
         rockspec::lua::Remote::new(&format!(
             r#"
             package = '{package}'
-            version = '1.0.0-1'
+            version = '{version}'
             source = {{
                 url = 'https://github.com/lumen-oss/luarocks-stub',
             }}
@@ -124,59 +129,95 @@ mod tests {
         .unwrap()
     }
 
-    /// Sources come from the vendor directory, so these tests don't need a network connection.
-    fn vendored_config(vendor_dir: &TempDir, user_tree: &TempDir, packages: &[&str]) -> Config {
-        for package in packages {
+    /// Sources come from a vendor directory and the server's manifest is empty,
+    /// so these tests don't need a network connection.
+    async fn test_install(
+        user_tree: &TempDir,
+        rockspecs: Vec<rockspec::lua::Remote>,
+    ) -> Result<Vec<LockedPackage>, Error> {
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::path(matches(r"^/manifest.*\.zip$")))
+                .times(..)
+                .respond_with(status_code(404)),
+        );
+        server.expect(
+            Expectation::matching(request::path(matches(r"^/manifest-[0-9.]+$")))
+                .times(..)
+                .respond_with(status_code(200).body("repository = {}")),
+        );
+        let vendor_dir = TempDir::new().unwrap();
+        for rockspec in &rockspecs {
             vendor_dir
-                .child(format!("{package}@1.0.0-1"))
+                .child(format!("{}@{}", rockspec.package(), rockspec.version()))
                 .create_dir_all()
                 .unwrap();
         }
-        config::Builder::new()
-            .unwrap()
+        let data_dir = TempDir::new().unwrap();
+        let config = config::Builder::default()
+            .server(Some(Url::parse(&server.url_str("/")).unwrap()))
+            .data_dir(Some(data_dir.to_path_buf()))
+            .cache_dir(Some(data_dir.to_path_buf()))
             .vendor_dir(Some(vendor_dir.to_path_buf()))
             .lua_version(lua::detect::installed_version().or(Some(lua::Version::Lua51)))
             .user_tree(Some(user_tree.to_path_buf()))
             .build()
-            .unwrap()
+            .unwrap();
+
+        TestInstall::new()
+            .rockspecs(rockspecs)
+            .config(&config)
+            .install()
+            .await
     }
 
     #[tokio::test]
     async fn installs_rockspecs_that_depend_on_each_other() {
-        let vendor_dir = TempDir::new().unwrap();
         let user_tree = TempDir::new().unwrap();
-        let config = vendored_config(&vendor_dir, &user_tree, &["foo", "bar"]);
 
-        let installed = TestInstall::new()
-            .rockspecs(vec![rockspec("foo", "'bar >= 1.0.0'"), rockspec("bar", "")])
-            .config(&config)
-            .install()
-            .await
-            .unwrap();
+        let installed = test_install(
+            &user_tree,
+            vec![
+                rockspec("foo", "1.0.0-2", "'bar >= 1.0.0'"),
+                rockspec("bar", "1.1.0-3", ""),
+            ],
+        )
+        .await
+        .unwrap();
 
-        let names = installed
+        let packages = installed
             .iter()
-            .map(|package| package.name().to_string())
+            .map(|package| format!("{}@{}", package.name(), package.version()))
             .sorted()
             // `bar` is installed as an entrypoint and as a dependency of `foo`.
             .dedup()
             .collect_vec();
-        assert_eq!(names, vec!["bar", "foo"]);
+        assert_eq!(packages, vec!["bar@1.1.0-3", "foo@1.0.0-2"]);
         assert_eq!(std::fs::read_dir(user_tree.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]
     async fn fails_if_a_dependency_does_not_exist() {
-        let vendor_dir = TempDir::new().unwrap();
         let user_tree = TempDir::new().unwrap();
-        let config = vendored_config(&vendor_dir, &user_tree, &["foo"]);
+        let result = test_install(
+            &user_tree,
+            vec![rockspec("foo", "1.0.0-1", "'bar >= 1.0.0'")],
+        )
+        .await;
+        assert!(matches!(result, Err(Error::Install(_))));
+    }
 
-        let result = TestInstall::new()
-            .rockspecs(vec![rockspec("foo", "'bar >= 1.0.0'")])
-            .config(&config)
-            .install()
-            .await;
-
+    #[tokio::test]
+    async fn fails_if_rockspecs_have_incompatible_versions() {
+        let user_tree = TempDir::new().unwrap();
+        let result = test_install(
+            &user_tree,
+            vec![
+                rockspec("foo", "1.0.0-1", "'bar >= 2.0.0'"),
+                rockspec("bar", "1.1.0-1", ""),
+            ],
+        )
+        .await;
         assert!(matches!(result, Err(Error::Install(_))));
     }
 }
