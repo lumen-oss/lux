@@ -13,8 +13,8 @@ use lux_cli::{
     debug::{self, Debug},
     dist::{self, Dist},
     doc, download, exec, fetch, format, generate_lockfile, generate_rockspec, info, install,
-    install_lua, install_rockspec, lint, list, outdated, pack, path, pin, progress, project, purge,
-    remove, run, run_lua, search, shell, sync, test, uninstall, unpack, update,
+    install_lua, install_rock, install_rockspec, lint, list, outdated, pack, path, pin, progress,
+    project, purge, remove, run, run_lua, search, shell, sync, test, uninstall, unpack, update,
     upload::{self},
     util, vendor, which, Cli, Commands,
 };
@@ -206,6 +206,9 @@ async fn main() -> Result<()> {
         Commands::Install(install_data) => install::install(install_data, config).await?,
         Commands::InstallRockspec(install_data) => {
             install_rockspec::install_rockspec(install_data, config).await?
+        }
+        Commands::InstallRock(install_data) => {
+            install_rock::install_rock(install_data, config).await?
         }
         Commands::Outdated(outdated) => outdated::outdated(outdated, config).await?,
         Commands::InstallLua => install_lua::install_lua(config).await?,

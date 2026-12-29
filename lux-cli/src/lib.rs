@@ -28,6 +28,7 @@ use exec::Exec;
 use generate_rockspec::GenerateRockspec;
 use info::Info;
 use install::Install;
+use install_rock::InstallRock;
 use install_rockspec::InstallRockspec;
 use lint::Lint;
 use list::ListCmd;
@@ -69,6 +70,7 @@ pub mod generate_rockspec;
 pub mod info;
 pub mod install;
 pub mod install_lua;
+pub mod install_rock;
 pub mod install_rockspec;
 pub mod lint;
 pub mod list;
@@ -277,6 +279,9 @@ pub enum Commands {
     /// Install a local rockspec for use on the system.
     #[command(arg_required_else_help = true)]
     InstallRockspec(InstallRockspec),
+    /// Install a local packed rock without rebuilding it.
+    #[command(arg_required_else_help = true)]
+    InstallRock(InstallRock),
     /// Manually install and manage Lua headers for various Lua versions.
     InstallLua,
     /// Lint the current project using `luacheck`.
@@ -481,6 +486,7 @@ impl Commands {
             | Self::Doc(_)
             | Self::Download(_)
             | Self::Install(_)
+            | Self::InstallRock(_)
             | Self::InstallRockspec(_)
             | Self::InstallLua
             | Self::List(_)
@@ -570,6 +576,7 @@ impl Commands {
             | Self::Doc(_)
             | Self::Download(_)
             | Self::Install(_)
+            | Self::InstallRock(_)
             | Self::InstallRockspec(_)
             | Self::InstallLua
             | Self::List(_)
