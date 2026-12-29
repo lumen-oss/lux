@@ -28,6 +28,9 @@ use strum_macros::EnumIter;
 const TFA_TOKEN_HEADER: &str = "X-TFA-Token";
 
 pub mod check;
+pub mod test_install;
+
+pub use test_install::TestInstall;
 
 /// WARNING: This function is unsafe,
 /// because it adds the unmasked API key to the URL.
