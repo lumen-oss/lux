@@ -154,7 +154,10 @@ version = "{}""#,
         if let Some(source) = source {
             template.push(source);
         }
-        template.push(render::build(&self.internal, &self.internal.lux_toml_dir));
+        template.push(render::build(
+            &self.internal,
+            render::ModuleAutodetection::At(&self.internal.lux_toml_dir),
+        ));
 
         let assembled = render::assemble_rockspec(starter, template);
         let formatted = render::format_lua(&assembled);

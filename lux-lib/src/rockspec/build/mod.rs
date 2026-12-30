@@ -7,7 +7,7 @@ use path_slash::PathBufExt;
 use itertools::{Either, Itertools};
 
 use miette::Diagnostic;
-use serde::{de, de::IntoDeserializer, Deserialize, Deserializer};
+use serde::{de, de::IntoDeserializer, Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::HashMap,
     env::consts::{DLL_EXTENSION, DLL_PREFIX},
@@ -61,7 +61,10 @@ impl Spec {
                             .map(|(key, module_spec_internal)| {
                                 let key_str = match key {
                                     serde_util::LuaTableKey::IntKey(_) => {
-                                        Err(internal::Error::ModulesHaveListElements)
+                                        match module_spec_internal.infer_module()? {
+                                            Some(module) => Ok(module),
+                                            None => Err(internal::Error::ModulesHaveListElements),
+                                        }
                                     }
                                     serde_util::LuaTableKey::StringKey(str) => {
                                         Ok(backend::Module::from_str(str.as_str())?)
@@ -356,6 +359,89 @@ pub struct Install {
     pub bin: HashMap<String, PathBuf>,
 }
 
+impl Install {
+    pub(crate) fn to_toml_table(&self) -> Result<toml::value::Table, String> {
+        let mut table = toml::value::Table::new();
+        if !self.lua.is_empty() {
+            let mut lua = toml::value::Table::new();
+            for (module, path) in &self.lua {
+                lua.insert(
+                    module.as_str().to_string(),
+                    toml::Value::String(path.to_slash_lossy().into_owned()),
+                );
+            }
+            table.insert("lua".to_string(), toml::Value::Table(lua));
+        }
+        if !self.lib.is_empty() {
+            let mut lib = toml::value::Table::new();
+            for (target, path) in &self.lib {
+                let key = match target {
+                    LibTarget::Module(module) => module.as_str().to_string(),
+                    LibTarget::File(file_name) => {
+                        let source_name = path.file_name().and_then(|name| name.to_str());
+                        let stem = Path::new(file_name)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or_default();
+                        if source_name != Some(file_name.as_str())
+                            || stem.is_empty()
+                            || stem.contains('.')
+                        {
+                            return Err(format!(
+                                "library file '{}' cannot be represented as a single install.lib entry",
+                                path.display()
+                            ));
+                        }
+                        stem.to_string()
+                    }
+                };
+                if lib
+                    .insert(
+                        key.clone(),
+                        toml::Value::String(path.to_slash_lossy().into_owned()),
+                    )
+                    .is_some()
+                {
+                    return Err(format!("duplicate install.lib target '{key}'"));
+                }
+            }
+            table.insert("lib".to_string(), toml::Value::Table(lib));
+        }
+        if !self.conf.is_empty() {
+            let mut conf = toml::value::Table::new();
+            for (name, path) in &self.conf {
+                conf.insert(
+                    name.clone(),
+                    toml::Value::String(path.to_slash_lossy().into_owned()),
+                );
+            }
+            table.insert("conf".to_string(), toml::Value::Table(conf));
+        }
+        if !self.bin.is_empty() {
+            let mut bin = toml::value::Table::new();
+            for (name, path) in &self.bin {
+                bin.insert(
+                    name.clone(),
+                    toml::Value::String(path.to_slash_lossy().into_owned()),
+                );
+            }
+            table.insert("bin".to_string(), toml::Value::Table(bin));
+        }
+        Ok(table)
+    }
+}
+
+impl Serialize for Install {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.to_toml_table()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
 fn deserialize_module_path_map<'de, D>(
     deserializer: D,
 ) -> Result<HashMap<backend::Module, PathBuf>, D::Error>
@@ -479,7 +565,12 @@ fn display_builtin_spec(
             .map(|(key, value)| display::LuaKV {
                 key: match key {
                     serde_util::LuaTableKey::StringKey(s) => s.clone(),
-                    serde_util::LuaTableKey::IntKey(_) => unreachable!("integer key in modules"),
+                    serde_util::LuaTableKey::IntKey(index) => value
+                        .infer_module()
+                        .ok()
+                        .flatten()
+                        .map(|module| module.as_str().to_string())
+                        .unwrap_or_else(|| format!("[{index}]")),
                 },
                 value: value.display_lua_value(),
             })
@@ -505,7 +596,7 @@ fn display_include(include: &HashMap<serde_util::LuaTableKey, PathBuf>) -> displ
             .map(|(key, value)| display::LuaKV {
                 key: match key {
                     serde_util::LuaTableKey::StringKey(s) => s.clone(),
-                    serde_util::LuaTableKey::IntKey(_) => unreachable!("integer key in include"),
+                    serde_util::LuaTableKey::IntKey(_) => value.to_slash_lossy().into_owned(),
                 },
                 value: display::LuaValue::String(value.to_slash_lossy().into_owned()),
             })
@@ -692,5 +783,60 @@ mod tests {
         let lua = spec.display_lua().to_string();
         let restored: internal::Spec = eval_lua_global(&lua, "build");
         assert_eq!(spec, restored);
+    }
+
+    #[test]
+    fn install_serialize_roundtrip() {
+        let spec = Install {
+            lua: HashMap::from([(
+                "mymod".parse::<backend::Module>().unwrap(),
+                "src/mymod.lua".into(),
+            )]),
+            lib: HashMap::from([(
+                LibTarget::Module("mylib".parse().unwrap()),
+                "lib/mylib.so".into(),
+            )]),
+            conf: HashMap::from([("myconf".into(), "conf/myconf.cfg".into())]),
+            bin: HashMap::from([("mybinary".into(), "bin/mybinary".into())]),
+        };
+        let value = toml::Value::try_from(&spec).unwrap();
+        let restored: Install = value.try_into().unwrap();
+        assert_eq!(restored, spec);
+
+        let with_file = Install {
+            lib: HashMap::from([(LibTarget::File("other.so".into()), "lib/other.so".into())]),
+            ..Default::default()
+        };
+        let value = toml::Value::try_from(&with_file).unwrap();
+        assert_eq!(value["lib"]["other"].as_str(), Some("lib/other.so"));
+    }
+
+    #[test]
+    fn build_spec_internal_toml_roundtrip() {
+        let spec = internal::Spec {
+            build_type: Some(internal::Type::Builtin),
+            builtin_spec: Some(HashMap::from([(
+                serde_util::LuaTableKey::StringKey("mymod".into()),
+                backend::builtin::internal::ModuleSpec::SourcePath("src/mymod.lua".into()),
+            )])),
+            install: Some(Install {
+                lua: HashMap::from([(
+                    "mymod".parse::<backend::Module>().unwrap(),
+                    "src/mymod.lua".into(),
+                )]),
+                lib: HashMap::from([(
+                    LibTarget::Module("mylib".parse().unwrap()),
+                    "lib/mylib.so".into(),
+                )]),
+                conf: HashMap::from([("myconf".into(), "conf/myconf.cfg".into())]),
+                bin: HashMap::from([("mybinary".into(), "bin/mybinary".into())]),
+            }),
+            copy_directories: Some(vec!["docs".into()]),
+            patches: Some(HashMap::from([("fix.diff".into(), "patch".into())])),
+            ..Default::default()
+        };
+        let value = toml::Value::try_from(&spec).unwrap();
+        let restored: internal::Spec = value.try_into().unwrap();
+        assert_eq!(restored, spec);
     }
 }

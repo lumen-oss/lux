@@ -1,13 +1,15 @@
 use std::path::Path;
 
 use itertools::Itertools;
+use path_slash::PathExt;
 
 use crate::build::autodetect_modules;
+use crate::git;
 use crate::package;
 use crate::rockspec::{
     self, description,
     display::{AsLuaKV, LuaKV, LuaValue},
-    platform,
+    platform, source,
 };
 use crate::ROCKSPEC_FUEL_LIMIT;
 
@@ -135,7 +137,7 @@ pub(super) fn source(
         .try_generate(&local.lux_toml_dir, &local.package, version)?
         .display_lua();
     let templates = local.source_templates();
-    let overrides: Vec<_> = local
+    let platform_entries = local
         .platforms
         .entries
         .iter()
@@ -146,12 +148,6 @@ pub(super) fn source(
                 .map(|_| (identifier, templates.get(identifier)))
         })
         .sorted_by_key(|(identifier, _)| identifier.to_string())
-        .collect();
-    if overrides.is_empty() {
-        return Ok(base);
-    }
-    let platform_entries = overrides
-        .into_iter()
         .map(|(identifier, template)| {
             let source = template.try_generate(&local.lux_toml_dir, &local.package, version)?;
             Ok(LuaKV {
@@ -160,23 +156,102 @@ pub(super) fn source(
             })
         })
         .collect::<Result<Vec<_>, GenerateSourceError>>()?;
+    Ok(attach_source_platforms(base, platform_entries))
+}
+
+pub(super) enum ModuleAutodetection<'a> {
+    Disabled,
+    At(&'a Path),
+}
+
+pub(super) fn remote_sources(
+    sources: &rockspec::PerPlatform<source::Remote>,
+) -> Result<LuaKV, Error> {
+    let base = remote_source(&sources.default)?;
+    let platform_entries = sources
+        .per_platform
+        .iter()
+        .sorted_by_key(|(identifier, _)| identifier.to_string())
+        .map(|(identifier, source)| {
+            let source = remote_source(source)?;
+            Ok(LuaKV {
+                key: identifier.to_string(),
+                value: source.value,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(attach_source_platforms(base, platform_entries))
+}
+
+fn remote_source(source: &source::Remote) -> Result<LuaKV, Error> {
+    let mut fields = Vec::new();
+    match &source.source_spec {
+        source::Spec::Git(git) => {
+            fields.push(LuaKV {
+                key: "url".to_string(),
+                value: LuaValue::String(format!("git+{}", git.url)),
+            });
+            match &git.git_ref {
+                Some(git::Ref::Tag(tag)) => fields.push(LuaKV {
+                    key: "tag".to_string(),
+                    value: LuaValue::String(tag.clone()),
+                }),
+                Some(git::Ref::Branch(branch)) => fields.push(LuaKV {
+                    key: "branch".to_string(),
+                    value: LuaValue::String(branch.clone()),
+                }),
+                None => {}
+            }
+        }
+        source::Spec::Url(url) => fields.push(LuaKV {
+            key: "url".to_string(),
+            value: LuaValue::String(url.to_string()),
+        }),
+        source::Spec::File(path) => fields.push(LuaKV {
+            key: "url".to_string(),
+            value: LuaValue::String(format!("file://{}", path.to_slash_lossy())),
+        }),
+        source::Spec::Wally(_) => {
+            return Err(Error::UnsupportedSource(
+                "Wally sources are not supported in Lua rockspecs".to_string(),
+            ));
+        }
+    }
+    if let Some(file) = &source.archive_name {
+        fields.push(LuaKV {
+            key: "file".to_string(),
+            value: LuaValue::String(file.to_slash_lossy().into_owned()),
+        });
+    }
+    if let Some(dir) = &source.unpack_dir {
+        fields.push(LuaKV {
+            key: "dir".to_string(),
+            value: LuaValue::String(dir.to_slash_lossy().into_owned()),
+        });
+    }
+    Ok(LuaKV {
+        key: "source".to_string(),
+        value: LuaValue::Table(fields),
+    })
+}
+
+fn attach_source_platforms(mut base: LuaKV, platform_entries: Vec<LuaKV>) -> LuaKV {
+    if platform_entries.is_empty() {
+        return base;
+    }
     let platforms_kv = LuaKV {
         key: "platforms".to_string(),
         value: LuaValue::Table(platform_entries),
     };
-    let mut value = base.value;
-    match &mut value {
+    match &mut base.value {
         LuaValue::Table(entries) => entries.push(platforms_kv),
         _ => unreachable!(),
     }
-    Ok(LuaKV {
-        key: base.key,
-        value,
-    })
+    base
 }
 
-pub(super) fn build(local: &Partial, project_root: &Path) -> LuaKV {
-    let base = build_spec_with_autodetected_modules(&local.build, project_root).display_lua();
+pub(super) fn build(local: &Partial, autodetect: ModuleAutodetection) -> LuaKV {
+    let base = build_spec_with_autodetected_modules(&local.build, autodetect).display_lua();
     display_with_platforms(
         &local.platforms,
         |overrides| overrides.build.as_ref(),
@@ -254,8 +329,11 @@ fn display_with_platforms<T>(
 
 fn build_spec_with_autodetected_modules(
     spec: &rockspec::build::internal::Spec,
-    project_root: &Path,
+    autodetect: ModuleAutodetection,
 ) -> rockspec::build::internal::Spec {
+    let ModuleAutodetection::At(project_root) = autodetect else {
+        return spec.clone();
+    };
     let builtin_capable = spec.build_type.as_ref().is_none_or(|build_type| {
         matches!(
             build_type,

@@ -3,6 +3,7 @@
 use miette::Diagnostic;
 
 use crate::package;
+use crate::project::TomlDeError;
 use crate::rockspec;
 use crate::ROCKSPEC_FUEL_LIMIT;
 use thiserror::Error;
@@ -22,7 +23,21 @@ pub use partial::{Partial, RunSpec};
 pub use remote::Remote;
 
 #[derive(Debug, Error, Diagnostic)]
+#[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Toml(#[from] TomlDeError),
+    #[error("cannot generate a rockspec without a version")]
+    #[diagnostic(help("set `version` in lux.toml or pass an explicit version override"))]
+    MissingVersion,
+    #[error("rockspec field `{field}` cannot be imported")]
+    #[diagnostic(help("{reason}"))]
+    UnsupportedField { field: String, reason: String },
+    #[error("could not serialize lux.toml: {0}")]
+    Serialize(String),
+    #[error("unsupported source: {0}")]
+    UnsupportedSource(String),
     #[error("error generating rockspec source")]
     #[diagnostic(forward(0))]
     GenerateSource(#[from] GenerateSourceError),
@@ -845,7 +860,7 @@ type = "builtin"
             assert_eq!(url, &expected_url);
             assert!(git_ref.is_some());
         }
-        assert_eq!(source.unpack_dir, Some("lux-dev".into()));
+        assert_eq!(source.fetch_unpack_dir(), Some("lux-dev".into()));
     }
 
     #[test]
@@ -865,7 +880,7 @@ type = "builtin"
             assert_eq!(url, &expected_url);
             assert_eq!(git_ref, &Some(git::Ref::Tag(tag_name.to_string())));
         }
-        assert_eq!(source.unpack_dir, Some("lux-dev".into()));
+        assert_eq!(source.fetch_unpack_dir(), Some("lux-dev".into()));
     }
 
     #[test]
@@ -886,7 +901,7 @@ type = "builtin"
                 .unwrap();
             assert_eq!(url, &expected_url);
         }
-        assert_eq!(source.unpack_dir, Some("lux-1.0.0".into()));
+        assert_eq!(source.fetch_unpack_dir(), Some("lux-1.0.0".into()));
     }
 
     #[test]
@@ -907,7 +922,7 @@ type = "builtin"
                 .unwrap();
             assert_eq!(url, &expected_url);
         }
-        assert_eq!(source.unpack_dir, Some("lux-1.0.0".into()));
+        assert_eq!(source.fetch_unpack_dir(), Some("lux-1.0.0".into()));
     }
 
     #[test]
@@ -933,7 +948,7 @@ type = "builtin"
                 .unwrap();
             assert_eq!(url, &expected_url);
         }
-        assert_eq!(source.unpack_dir, Some("lux-1.0.0".into()));
+        assert_eq!(source.fetch_unpack_dir(), Some("lux-1.0.0".into()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use itertools::Itertools;
 use serde::{
     de::{self, Visitor},
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize,
 };
 
 /// A visitor and [`de::DeserializeSeed`] that collects a raw `serde_value::Value`
@@ -128,7 +128,7 @@ pub(crate) fn normalize_lua_value(value: serde_value::Value) -> serde_value::Val
     }
 }
 
-#[derive(Hash, Debug, Eq, PartialEq, Clone, Deserialize)]
+#[derive(Hash, Debug, Eq, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum LuaTableKey {
     IntKey(u64),

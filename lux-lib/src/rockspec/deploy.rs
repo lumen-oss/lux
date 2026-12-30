@@ -1,12 +1,12 @@
 use super::platform;
 use std::convert::Infallible;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// An undocumented part of the rockspec format.
 ///
 /// Specifies additional install options
-#[derive(Clone, Debug, PartialEq, Deserialize, lux_macros::AsLuaKV)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, lux_macros::AsLuaKV)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[display_lua(key = "deploy")]
 pub struct Spec {

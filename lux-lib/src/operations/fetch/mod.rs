@@ -475,7 +475,7 @@ async fn fetch_src_impl<R: Rockspec>(
             unpack::extract(
                 mime_type,
                 cursor,
-                rock_source.unpack_dir.is_none(),
+                rock_source.fetch_unpack_dir().is_none(),
                 file_name,
                 dest_dir,
             )
@@ -512,7 +512,7 @@ async fn fetch_src_impl<R: Rockspec>(
                 unpack::extract(
                     mime_type,
                     file,
-                    rock_source.unpack_dir.is_none(),
+                    rock_source.fetch_unpack_dir().is_none(),
                     file_name,
                     dest_dir,
                 )

@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use serde::{
     de::{self, DeserializeOwned, IntoDeserializer, Visitor},
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize, Serializer,
 };
 
 use super::{Identifier, PartialOverride, PerPlatform};
 use crate::rockspec::{
     self,
+    lua_dependency::dependencies_to_toml,
     serde_util::{self, LuaValueSeed},
     toml::lua_dependency::parse_map_to_dependency_vec_opt,
 };
@@ -30,6 +31,70 @@ pub struct Overrides {
     pub(crate) test: Option<rockspec::test::internal::Spec>,
     #[serde(default)]
     pub(crate) deploy: Option<rockspec::deploy::Spec>,
+}
+
+impl Serialize for Overrides {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut table = toml::value::Table::new();
+        if let Some(source) = &self.source {
+            table.insert(
+                "source".to_string(),
+                toml::Value::try_from(source).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        if let Some(dependencies) = &self.dependencies {
+            table.insert(
+                "dependencies".to_string(),
+                toml::Value::Table(
+                    dependencies_to_toml(dependencies).map_err(serde::ser::Error::custom)?,
+                ),
+            );
+        }
+        if let Some(dependencies) = &self.build_dependencies {
+            table.insert(
+                "build_dependencies".to_string(),
+                toml::Value::Table(
+                    dependencies_to_toml(dependencies).map_err(serde::ser::Error::custom)?,
+                ),
+            );
+        }
+        if let Some(dependencies) = &self.external_dependencies {
+            table.insert(
+                "external_dependencies".to_string(),
+                toml::Value::try_from(dependencies).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        if let Some(dependencies) = &self.test_dependencies {
+            table.insert(
+                "test_dependencies".to_string(),
+                toml::Value::Table(
+                    dependencies_to_toml(dependencies).map_err(serde::ser::Error::custom)?,
+                ),
+            );
+        }
+        if let Some(build) = &self.build {
+            table.insert(
+                "build".to_string(),
+                toml::Value::try_from(build).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        if let Some(test) = &self.test {
+            table.insert(
+                "test".to_string(),
+                toml::Value::try_from(test).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        if let Some(deploy) = &self.deploy {
+            table.insert(
+                "deploy".to_string(),
+                toml::Value::try_from(deploy).map_err(serde::ser::Error::custom)?,
+            );
+        }
+        table.serialize(serializer)
+    }
 }
 
 impl Overrides {
@@ -206,5 +271,44 @@ where
             base: Some(base),
             overrides: HashMap::default(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rockspec::{build, deploy, external_dependency, lua_dependency, test};
+    use std::str::FromStr;
+
+    #[test]
+    fn serialized_overrides_roundtrip() {
+        let overrides = Overrides {
+            source: None,
+            dependencies: Some(vec![lua_dependency::Spec::from_str("foo 1.0").unwrap()]),
+            build_dependencies: Some(vec![lua_dependency::Spec::from_str("bar >= 2.0").unwrap()]),
+            external_dependencies: Some(HashMap::from([(
+                "FOO".to_string(),
+                external_dependency::Spec {
+                    header: Some("foo.h".into()),
+                    library: Some("libfoo.so".into()),
+                },
+            )])),
+            test_dependencies: Some(vec![lua_dependency::Spec::from_str("busted 2.0").unwrap()]),
+            build: Some(build::internal::Spec {
+                build_type: Some(build::internal::Type::Builtin),
+                ..Default::default()
+            }),
+            test: Some(test::internal::Spec {
+                test_type: Some(test::internal::Type::Busted),
+                flags: Some(vec!["--verbose".into()]),
+                ..Default::default()
+            }),
+            deploy: Some(deploy::Spec {
+                wrap_bin_scripts: false,
+            }),
+        };
+        let value = toml::Value::try_from(&overrides).unwrap();
+        let restored: Overrides = value.try_into().unwrap();
+        assert_eq!(restored, overrides);
     }
 }

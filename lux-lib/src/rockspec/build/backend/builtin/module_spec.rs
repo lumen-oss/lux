@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     fmt::Display,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     str::FromStr,
 };
 use thiserror::Error;
@@ -82,6 +82,40 @@ impl Module {
         }
     }
 
+    pub(crate) fn from_source_path(path: &Path) -> Result<Self, ParseLuaModuleError> {
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        let trimmed = normalized.trim_start_matches("./");
+        let components: Vec<_> = trimmed.split('/').filter(|c| !c.is_empty()).collect();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.ends_with('/')
+            || components
+                .iter()
+                .any(|component| *component == "." || *component == "..")
+        {
+            return Err(ParseLuaModuleError::InvalidModulePath(normalized.clone()));
+        }
+        let Some((file, directories)) = components.split_last() else {
+            return Err(ParseLuaModuleError::InvalidModulePath(normalized.clone()));
+        };
+        let Some(stem) = Path::new(file).file_stem() else {
+            return Err(ParseLuaModuleError::InvalidModulePath(normalized.clone()));
+        };
+        let stem = stem.to_string_lossy();
+        if stem.is_empty()
+            || stem.contains('.')
+            || directories.iter().any(|directory| directory.contains('.'))
+        {
+            return Err(ParseLuaModuleError::InvalidModulePath(normalized.clone()));
+        }
+        let mut parts = directories
+            .iter()
+            .map(|directory| (*directory).to_string())
+            .collect::<Vec<_>>();
+        parts.push(stem.into_owned());
+        Ok(Module(parts.join(".")))
+    }
+
     pub fn join(&self, other: &Module) -> Module {
         Module(format!("{}.{}", self.0, other.0))
     }
@@ -98,6 +132,8 @@ pub enum ParseLuaModuleError {
     EmptyModule(String),
     #[error("cannot parse a Lua module from an empty string")]
     EmptyString,
+    #[error("path '{0}' cannot be inferred as a Lua module")]
+    InvalidModulePath(String),
 }
 
 impl FromStr for Module {
@@ -279,12 +315,89 @@ impl<'de> Deserialize<'de> for ModulePaths {
 
 pub(crate) mod internal {
     use super::*;
+    use serde::{Serialize, Serializer};
+
+    fn path_value(path: &PathBuf) -> toml::Value {
+        toml::Value::String(path.to_slash_lossy().into_owned())
+    }
+
+    impl ModuleSpec {
+        pub(crate) fn to_toml_value(&self) -> toml::Value {
+            match self {
+                ModuleSpec::SourcePath(path) => path_value(path),
+                ModuleSpec::SourcePaths(paths) => {
+                    toml::Value::Array(paths.iter().map(path_value).collect())
+                }
+                ModuleSpec::ModulePaths(paths) => {
+                    let mut table = toml::value::Table::new();
+                    table.insert(
+                        "sources".to_string(),
+                        toml::Value::Array(paths.sources.iter().map(path_value).collect()),
+                    );
+                    if !paths.libraries.is_empty() {
+                        table.insert(
+                            "libraries".to_string(),
+                            toml::Value::Array(paths.libraries.iter().map(path_value).collect()),
+                        );
+                    }
+                    if !paths.defines.is_empty() {
+                        table.insert(
+                            "defines".to_string(),
+                            toml::Value::Array(
+                                paths
+                                    .defines
+                                    .iter()
+                                    .map(|(key, value)| {
+                                        toml::Value::String(match value {
+                                            Some(value) => format!("{key}={value}"),
+                                            None => key.clone(),
+                                        })
+                                    })
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    if !paths.incdirs.is_empty() {
+                        table.insert(
+                            "incdirs".to_string(),
+                            toml::Value::Array(paths.incdirs.iter().map(path_value).collect()),
+                        );
+                    }
+                    if !paths.libdirs.is_empty() {
+                        table.insert(
+                            "libdirs".to_string(),
+                            toml::Value::Array(paths.libdirs.iter().map(path_value).collect()),
+                        );
+                    }
+                    toml::Value::Table(table)
+                }
+            }
+        }
+    }
+
+    impl Serialize for ModuleSpec {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            self.to_toml_value().serialize(serializer)
+        }
+    }
 
     #[derive(Debug, PartialEq, Clone)]
     pub enum ModuleSpec {
         SourcePath(PathBuf),
         SourcePaths(Vec<PathBuf>),
         ModulePaths(ModulePaths),
+    }
+
+    impl ModuleSpec {
+        pub(crate) fn infer_module(&self) -> Result<Option<Module>, ParseLuaModuleError> {
+            match self {
+                Self::SourcePath(path) => Module::from_source_path(path).map(Some),
+                Self::SourcePaths(_) | Self::ModulePaths(_) => Ok(None),
+            }
+        }
     }
 
     impl<'de> Deserialize<'de> for ModuleSpec {
@@ -475,6 +588,38 @@ mod tests {
         assert_eq!(&lua_module.0, "foo.bar");
         let lua_module = Module::from_pathbuf("foo/bar/baz.lua".into()).unwrap();
         assert_eq!(&lua_module.0, "foo.bar.baz");
+    }
+
+    #[test]
+    fn infers_module_names_from_source_paths() {
+        let module = Module::from_source_path(Path::new("path/to/foo.lua")).unwrap();
+        assert_eq!(module.as_str(), "path.to.foo");
+        let module = Module::from_source_path(Path::new("path/to/init.lua")).unwrap();
+        assert_eq!(module.as_str(), "path.to.init");
+        let module = Module::from_source_path(Path::new("path\\to\\foo.lua")).unwrap();
+        assert_eq!(module.as_str(), "path.to.foo");
+        assert!(Module::from_source_path(Path::new("../foo.lua")).is_err());
+        assert!(Module::from_source_path(Path::new("path/foo.bar.lua")).is_err());
+    }
+
+    #[test]
+    fn serialized_module_spec_roundtrips() {
+        let module_specs = [
+            internal::ModuleSpec::SourcePath("src/foo.lua".into()),
+            internal::ModuleSpec::SourcePaths(vec!["src/foo.c".into(), "src/bar.c".into()]),
+            internal::ModuleSpec::ModulePaths(internal::ModulePaths {
+                sources: vec!["src/core.c".into()],
+                libraries: vec!["ssl".into()],
+                defines: vec![("FOO".into(), Some("bar".into())), ("BAZ".into(), None)],
+                incdirs: vec!["include".into()],
+                libdirs: vec!["lib".into()],
+            }),
+        ];
+        for spec in module_specs {
+            let value = toml::Value::try_from(&spec).unwrap();
+            let restored: internal::ModuleSpec = value.try_into().unwrap();
+            assert_eq!(restored, spec);
+        }
     }
 
     #[tokio::test]

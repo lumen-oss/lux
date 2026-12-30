@@ -42,6 +42,15 @@ impl Command {
     }
 }
 
+impl serde::Serialize for Command {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl<'de> Deserialize<'de> for Command {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -221,5 +230,20 @@ async fn run_with_command(
             exit_code: code,
         }
         .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_serialized_command() {
+        let command = Command::from("make".to_string()).unwrap();
+        let value = toml::Value::try_from(&command).unwrap();
+        assert_eq!(value.as_str(), Some("make"));
+        let restored: Command = value.try_into().unwrap();
+        assert_eq!(restored.deref(), "make");
+        assert!(Command::from("lua".to_string()).is_err());
     }
 }
