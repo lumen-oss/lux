@@ -1,6 +1,5 @@
-use super::super::super::platform;
 use crate::{
-    rockspec::{display, serde_util, PerPlatform},
+    rockspec::{display, platform, serde_util},
     target::c_dylib_extension,
 };
 use itertools::Itertools;
@@ -15,12 +14,6 @@ use std::{
     str::FromStr,
 };
 use thiserror::Error;
-
-#[derive(Debug, PartialEq, Deserialize, Default, Clone)]
-pub struct Builtin {
-    /// Keys are module names in the format normally used by the `require()` function
-    pub modules: HashMap<Module, ModuleSpec>,
-}
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Default, Clone, Hash)]
 pub struct Module(String);
@@ -340,10 +333,10 @@ pub(crate) mod internal {
     #[derive(Error, Debug, Diagnostic)]
     #[non_exhaustive]
     #[error("cannot resolve ambiguous platform override for `build.modules`.")]
-    pub struct ModuleSpecAmbiguousPlatformOverride;
+    pub struct AmbiguousOverrideError;
 
     impl platform::PartialOverride for ModuleSpec {
-        type Err = ModuleSpecAmbiguousPlatformOverride;
+        type Err = AmbiguousOverrideError;
 
         fn apply_overrides(&self, override_spec: &Self) -> Result<Self, Self::Err> {
             match (override_spec, self) {
@@ -352,24 +345,8 @@ pub(crate) mod internal {
                 (ModuleSpec::ModulePaths(a), ModuleSpec::ModulePaths(b)) => {
                     Ok(ModuleSpec::ModulePaths(a.apply_overrides(b).unwrap()))
                 }
-                _ => Err(ModuleSpecAmbiguousPlatformOverride),
+                _ => Err(AmbiguousOverrideError),
             }
-        }
-    }
-
-    #[derive(Error, Debug, Diagnostic)]
-    #[non_exhaustive]
-    #[error("could not resolve platform override for `build.modules`. THIS IS A BUG!")]
-    pub struct BuildModulesPlatformOverride;
-
-    impl platform::Overridable for ModuleSpec {
-        type Err = BuildModulesPlatformOverride;
-
-        fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-        where
-            T: platform::Overridable,
-        {
-            Err(BuildModulesPlatformOverride)
         }
     }
 
@@ -407,59 +384,42 @@ pub(crate) mod internal {
 
     impl display::AsLuaValue for ModulePaths {
         fn display_lua_value(&self) -> display::LuaValue {
-            display::LuaValue::Table(vec![
-                display::LuaKV {
-                    key: "sources".into(),
-                    value: display::LuaValue::List(
-                        self.sources
-                            .iter()
-                            .map(|s| display::LuaValue::String(s.to_string_lossy().into()))
-                            .collect(),
-                    ),
-                },
-                display::LuaKV {
-                    key: "libraries".into(),
-                    value: display::LuaValue::List(
-                        self.libraries
-                            .iter()
-                            .map(|s| display::LuaValue::String(s.to_string_lossy().into()))
-                            .collect(),
-                    ),
-                },
-                display::LuaKV {
+            let mut entries = Vec::new();
+            for (key, paths) in [
+                ("sources", &self.sources),
+                ("libraries", &self.libraries),
+                ("incdirs", &self.incdirs),
+                ("libdirs", &self.libdirs),
+            ] {
+                if !paths.is_empty() {
+                    entries.push(display::LuaKV {
+                        key: key.into(),
+                        value: display::LuaValue::List(
+                            paths
+                                .iter()
+                                .map(|path| {
+                                    display::LuaValue::String(path.to_string_lossy().into())
+                                })
+                                .collect(),
+                        ),
+                    });
+                }
+            }
+            if !self.defines.is_empty() {
+                entries.push(display::LuaKV {
                     key: "defines".into(),
                     value: display::LuaValue::List(
                         self.defines
                             .iter()
-                            .map(|(k, v)| {
-                                if let Some(v) = v {
-                                    display::LuaValue::String(format!("{k}={v}"))
-                                } else {
-                                    display::LuaValue::String(k.clone())
-                                }
+                            .map(|(key, value)| match value {
+                                Some(value) => display::LuaValue::String(format!("{key}={value}")),
+                                None => display::LuaValue::String(key.clone()),
                             })
                             .collect(),
                     ),
-                },
-                display::LuaKV {
-                    key: "incdirs".into(),
-                    value: display::LuaValue::List(
-                        self.incdirs
-                            .iter()
-                            .map(|s| display::LuaValue::String(s.to_string_lossy().into()))
-                            .collect(),
-                    ),
-                },
-                display::LuaKV {
-                    key: "libdirs".into(),
-                    value: display::LuaValue::List(
-                        self.libdirs
-                            .iter()
-                            .map(|s| display::LuaValue::String(s.to_string_lossy().into()))
-                            .collect(),
-                    ),
-                },
-            ])
+                });
+            }
+            display::LuaValue::Table(entries)
         }
     }
 
@@ -477,18 +437,6 @@ pub(crate) mod internal {
         }
     }
 
-    impl platform::Overridable for ModulePaths {
-        type Err = Infallible;
-
-        fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-        where
-            T: platform::Overridable,
-            T: Default,
-        {
-            Ok(PerPlatform::default())
-        }
-    }
-
     fn override_vec<T: Clone>(override_vec: &[T], base: &[T]) -> Vec<T> {
         if override_vec.is_empty() {
             return base.to_owned();
@@ -502,6 +450,7 @@ mod tests {
     use ottavino::{Closure, Executor, Fuel, Lua};
     use ottavino_util::serde::from_value;
 
+    use super::super::Builtin;
     use super::*;
 
     fn exec_lua<T: serde::de::DeserializeOwned>(

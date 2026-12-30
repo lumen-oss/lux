@@ -10,7 +10,6 @@ use miette::Diagnostic;
 use serde::{de, de::IntoDeserializer, Deserialize, Deserializer};
 use std::{
     collections::HashMap,
-    convert::Infallible,
     env::consts::{DLL_EXTENSION, DLL_PREFIX},
     fmt::Display,
     path::{Path, PathBuf},
@@ -18,10 +17,8 @@ use std::{
 };
 use thiserror::Error;
 
-use crate::rockspec::platform::per_platform_from_intermediate;
-
 use super::display::{AsLuaKV, AsLuaValue};
-use super::{display, lua_dependency, serde_util, PerPlatform};
+use super::{display, lua_dependency, serde_util};
 
 /// The build specification for a given rock, serialized from `build = { ... }`.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,19 +191,6 @@ impl<'de> Deserialize<'de> for Spec {
     {
         let internal = internal::Spec::deserialize(deserializer)?;
         Spec::from_internal_spec(internal).map_err(de::Error::custom)
-    }
-}
-
-// TODO(vhyrro): Remove this when we migrate to deepmerge.
-// This is a hacky implementation that would work normally with just the above deserialization
-// strategy however since there is no PlatformOevrridable implemented for this struct this is
-// necessary.
-impl<'de> Deserialize<'de> for PerPlatform<Spec> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        per_platform_from_intermediate::<_, internal::Spec, _>(deserializer)
     }
 }
 

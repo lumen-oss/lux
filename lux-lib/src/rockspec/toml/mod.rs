@@ -1,149 +1,24 @@
 //! Structs and utilities for `lux.toml`
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-
-use itertools::Itertools;
 use miette::Diagnostic;
 
-use crate::build::autodetect_modules;
-use crate::git;
-use crate::lockfile::OptState;
-use crate::lockfile::PinnedState;
 use crate::package;
-use crate::rockspec::{self, lua_dependency};
-use crate::wally;
+use crate::rockspec;
 use crate::ROCKSPEC_FUEL_LIMIT;
-use serde::de;
-use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 mod gen;
 mod local;
+pub(crate) mod lua_dependency;
 mod partial;
 mod remote;
+mod render;
 mod validate;
 
 pub use self::gen::{GenerateSourceError, GenerateVersionError};
 pub use local::Local;
 pub use partial::{Partial, RunSpec};
 pub use remote::Remote;
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant)] // This is ok because it's just a Deserialize helper
-enum DependencyEntry {
-    Simple(package::VersionReq),
-    Detailed(DependencyTableEntry),
-}
-
-#[derive(Debug, Deserialize)]
-struct DependencyTableEntry {
-    #[serde(default)]
-    version: Option<package::VersionReq>,
-    #[serde(default)]
-    opt: Option<bool>,
-    #[serde(default)]
-    pin: Option<bool>,
-    #[serde(default)]
-    git: Option<git::remote::Shorthand>,
-    #[serde(default)]
-    path: Option<PathBuf>,
-    #[serde(default)]
-    rev: Option<String>,
-    #[serde(default)]
-    wally: Option<wally::package::Req>,
-}
-
-fn parse_map_to_dependency_vec_opt<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<lua_dependency::Spec>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let packages: Option<HashMap<package::Name, DependencyEntry>> =
-        Option::deserialize(deserializer)?;
-
-    match packages {
-        None => Ok(None),
-        Some(packages) => Ok(Some(
-            packages
-                .into_iter()
-                .map(|(name, spec)| match spec {
-                    DependencyEntry::Simple(version_req) => {
-                        Ok(package::Req { name, version_req }.into())
-                    }
-                    DependencyEntry::Detailed(entry) => {
-                        let DependencyTableEntry {
-                            version,
-                            opt,
-                            pin,
-                            git,
-                            path,
-                            rev,
-                            wally,
-                        } = entry;
-
-                        let (version_req, source) = if let Some(wally) = wally {
-                            if version.is_some() || git.is_some() || rev.is_some() || path.is_some() {
-                                return Err(de::Error::custom(format!(
-                                    "dependency '{}' specifies 'wally', which cannot be combined with 'version', 'git', 'rev', or 'path'",
-                                    name
-                                )));
-                            }
-                            (
-                                package::VersionReq::SemVer(wally.version_req().clone()),
-                                Some(rockspec::source::Spec::Wally(wally)),
-                            )
-                        } else {
-                            let version = version.ok_or_else(|| {
-                                de::Error::custom(format!(
-                                    "dependency '{name}' is missing a 'version' or 'wally' field"
-                                ))
-                            })?;
-                            let source = match (git, rev, path) {
-                                (None, None, None) => Ok(None),
-                                (None, Some(_), None) => Err(de::Error::custom(format!(
-                                    "dependency {} specifies a 'rev', but missing a 'git' field",
-                                    name
-                                ))),
-                                (Some(git), Some(rev), None) => {
-                                    Ok(Some(rockspec::source::Spec::Git(git::Source {
-                                        url: git.into(),
-                                        git_ref: Some(git::Ref::Tag(rev)),
-                                    })))
-                                }
-                                (Some(git), None, None) => Ok(Some(rockspec::source::Spec::Git(git::Source {
-                                    url: git.into(),
-                                    git_ref: Some(git::Ref::Tag(
-                                        version
-                                            .clone()
-                                            .to_string()
-                                            .trim_start_matches("=")
-                                            .to_string(),
-                                    )),
-                                }))),
-                                (None, None, Some(path)) => Ok(Some(rockspec::source::Spec::File(path))),
-                                (_, _, Some(_)) => Err(de::Error::custom(format!(
-                                    "dependency '{}' specifies a 'path', which cannot be combined with 'git' or 'rev'",
-                                    name
-                                ))),
-                            }?;
-                            (version, source)
-                        };
-
-                        Ok(lua_dependency::Spec {
-                            package_req: package::Req { name, version_req },
-                            opt: OptState::from(opt.unwrap_or(false)),
-                            pin: PinnedState::from(pin.unwrap_or(false)),
-                            source,
-                        })
-                    }
-                })
-                .try_collect()?,
-        )),
-    }
-}
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum Error {
@@ -215,66 +90,6 @@ pub enum Error {
         "#
     )]
     DependenciesContainLua,
-}
-
-/// Creates a [`build::internal::Spec`] with auto-detected modules (e.g. *.luau sources)
-/// that LuaRocks does not auto-detect, so that LuaRocks can install them.
-fn build_spec_with_autodetected_modules(
-    spec: &rockspec::build::internal::Spec,
-    project_root: &Path,
-) -> rockspec::build::internal::Spec {
-    let builtin_capable = spec.build_type.as_ref().is_none_or(|build_type| {
-        matches!(
-            build_type,
-            rockspec::build::internal::Type::Builtin | rockspec::build::internal::Type::None
-        )
-    });
-    if !builtin_capable {
-        return spec.clone();
-    }
-    let detected = match autodetect_modules(project_root, Default::default()) {
-        Ok((modules, _)) => modules
-            .into_iter()
-            .filter_map(|(module, spec)| match spec {
-                rockspec::build::backend::ModuleSpec::SourcePath(path)
-                    if path.extension().is_some_and(|ext| ext == "luau") =>
-                {
-                    Some((module, path))
-                }
-                _ => None,
-            })
-            .collect_vec(),
-        Err(_) => return spec.clone(),
-    };
-    if detected.is_empty() {
-        spec.clone()
-    } else {
-        let mut new_spec = spec.clone();
-        let modules = new_spec.builtin_spec.get_or_insert_with(Default::default);
-        for (module, path) in detected {
-            modules
-                .entry(rockspec::serde_util::LuaTableKey::StringKey(
-                    module.to_string(),
-                ))
-                .or_insert(
-                    rockspec::build::backend::builtin::internal::ModuleSpec::SourcePath(path),
-                );
-        }
-        new_spec
-    }
-}
-
-fn validate_generated_lua(lua_str: &str) -> Result<(), Error> {
-    let mut lua = ottavino::Lua::core();
-    lua.try_enter(|ctx| {
-        let closure = ottavino::Closure::load(ctx, None, lua_str.as_bytes())?;
-        let executor = ottavino::Executor::start(ctx, closure.into(), ());
-        if !executor.step(ctx, &mut ottavino::Fuel::with(ROCKSPEC_FUEL_LIMIT))? {
-            return Ok(Err(Error::FuelLimitExceeded));
-        }
-        Ok(Ok(()))
-    })
-    .map_err(|err| Error::GeneratedInvalidLua(err.to_string()))?
 }
 
 #[cfg(test)]
@@ -1138,5 +953,141 @@ type = "builtin"
             panic!("expected a git source");
         };
         assert!(git_ref.is_some());
+    }
+
+    fn plattest_module_paths(
+        build: &rockspec::build::Spec,
+    ) -> &rockspec::build::backend::ModulePaths {
+        let Some(rockspec::build::backend::Spec::Builtin(builtin)) = &build.backend else {
+            panic!("expected builtin backend");
+        };
+        let module = "plattest"
+            .parse::<rockspec::build::backend::Module>()
+            .unwrap();
+        let Some(rockspec::build::backend::ModuleSpec::ModulePaths(paths)) =
+            builtin.modules.get(&module)
+        else {
+            panic!("expected plattest module paths");
+        };
+        paths
+    }
+
+    fn dependency_names(dependencies: &[rockspec::lua_dependency::Spec]) -> Vec<String> {
+        dependencies
+            .iter()
+            .map(|dep| dep.name().to_string())
+            .collect()
+    }
+
+    fn assert_effective_platform_overrides(rockspec: &impl Rockspec) {
+        let unix_build = rockspec.build().get(&rockspec::platform::Identifier::Unix);
+        let unix_paths = plattest_module_paths(unix_build);
+        assert_eq!(unix_paths.sources, vec![PathBuf::from("src/plattest.c")]);
+        assert_eq!(unix_paths.libraries, vec![PathBuf::from("m")]);
+
+        let linux_paths =
+            plattest_module_paths(rockspec.build().get(&rockspec::platform::Identifier::Linux));
+        assert_eq!(linux_paths.sources, vec![PathBuf::from("src/plattest.c")]);
+        assert_eq!(linux_paths.libraries, vec![PathBuf::from("m")]);
+
+        let windows_paths = plattest_module_paths(
+            rockspec
+                .build()
+                .get(&rockspec::platform::Identifier::Windows),
+        );
+        assert_eq!(windows_paths.sources, vec![PathBuf::from("src/plattest.c")]);
+        assert!(windows_paths.libraries.is_empty());
+
+        let unix_dependencies = dependency_names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Unix),
+        );
+        assert!(unix_dependencies.contains(&"base-dep".to_string()));
+        assert!(unix_dependencies.contains(&"unix-dep".to_string()));
+        assert!(!unix_dependencies.contains(&"win-only".to_string()));
+
+        let windows_dependencies = dependency_names(
+            rockspec
+                .dependencies()
+                .get(&rockspec::platform::Identifier::Windows),
+        );
+        assert!(windows_dependencies.contains(&"base-dep".to_string()));
+        assert!(windows_dependencies.contains(&"win-only".to_string()));
+        assert!(!windows_dependencies.contains(&"unix-dep".to_string()));
+
+        let unix_external = rockspec
+            .external_dependencies()
+            .get(&rockspec::platform::Identifier::Unix);
+        assert!(unix_external.contains_key("FOO"));
+        assert!(unix_external.contains_key("BAR"));
+
+        let windows_external = rockspec
+            .external_dependencies()
+            .get(&rockspec::platform::Identifier::Windows);
+        assert!(windows_external.contains_key("FOO"));
+        assert!(!windows_external.contains_key("BAR"));
+    }
+
+    #[test]
+    fn merge_and_render_platform_overrides() {
+        let project_toml = r#"
+        package = "my-package"
+        version = "1.0.0"
+        lua = ">=5.1"
+
+        [source]
+        url = "https://example.com"
+
+        [dependencies]
+        base-dep = "1.0"
+
+        [external_dependencies.FOO]
+        header = "foo.h"
+
+        [build]
+        type = "builtin"
+
+        [build.modules.plattest]
+        sources = ["src/plattest.c"]
+
+        [platforms.windows.dependencies]
+        win-only = "1.0"
+
+        [platforms.unix.external_dependencies.BAR]
+        library = "libbar.so"
+        "#;
+        let extra_rockspec = r#"
+            package = "my-package"
+
+            dependencies = {
+                platforms = {
+                    unix = { "unix-dep 1.0" },
+                },
+            }
+
+            build = {
+                modules = {
+                    plattest = { sources = { "src/plattest.c" } },
+                },
+                platforms = {
+                    unix = {
+                        modules = {
+                            plattest = { libraries = { "m" } },
+                        },
+                    },
+                },
+            }
+        "#;
+
+        let project_toml = Partial::new(TOML_FILE_NAME, project_toml, PathBuf::default()).unwrap();
+        let partial_rockspec = rockspec::lua::Partial::new(extra_rockspec).unwrap();
+        let local = project_toml.merge(partial_rockspec).into_local().unwrap();
+
+        assert_effective_platform_overrides(&local);
+
+        let lua = local.to_lua_remote_rockspec_string().unwrap();
+        let reparsed = rockspec::lua::Remote::new(&lua).unwrap();
+        assert_effective_platform_overrides(&reparsed);
     }
 }

@@ -1,9 +1,5 @@
 use super::platform;
-use crate::{
-    git::{self},
-    rockspec::platform::per_platform_from_intermediate,
-    wally,
-};
+use crate::{git, wally};
 
 use miette::Diagnostic;
 use reqwest::Url;
@@ -18,7 +14,7 @@ use std::{
 };
 use thiserror::Error;
 
-use super::{display, PerPlatform};
+use super::display;
 
 /// Specifies the source of a rock that has been fetched
 #[derive(Default, Deserialize, Clone, Debug, PartialEq)]
@@ -133,15 +129,6 @@ impl TryFrom<internal::Spec> for Remote {
     }
 }
 
-impl<'de> Deserialize<'de> for PerPlatform<Remote> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        per_platform_from_intermediate::<_, internal::Spec, _>(deserializer)
-    }
-}
-
 /// Specifies a rock's source
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub enum Spec {
@@ -214,11 +201,6 @@ impl display::AsLuaKV for Spec {
         }
     }
 }
-
-#[derive(Error, Debug, Diagnostic)]
-#[non_exhaustive]
-#[error("missing source")]
-pub struct MissingSource;
 
 const SUPPORTED_URL_FORMATS_HELP: &str = r#"supported formats are:
 - 'git://...'
@@ -314,17 +296,6 @@ pub(crate) mod internal {
                 tag,
                 branch,
             })
-        }
-    }
-
-    impl platform::Overridable for Spec {
-        type Err = MissingSource;
-
-        fn on_nil<T>() -> Result<PerPlatform<T>, <Self as platform::Overridable>::Err>
-        where
-            T: platform::Overridable,
-        {
-            Err(MissingSource)
         }
     }
 

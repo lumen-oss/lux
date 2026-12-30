@@ -25,10 +25,12 @@ pub fn lux_toml() -> schemars::Schema {
         "description".to_string(),
         r#"The TOML manifest for a Lux project.
 
-`lux.toml` is a subset of the [Lua rockspec format](https://github.com/luarocks/luarocks/blob/main/docs/rockspec_format.md),
-with some simplifications, represented in TOML.
-It does not support advanced specifications like platform overrides.
-Those can be declared with an [`extra.rockspec`](https://lux.lumen-labs.org/guides/rockspec)."#
+`lux.toml` represents a subset of the
+[Lua rockspec format](https://github.com/luarocks/luarocks/blob/main/docs/rockspec_format.md)
+in TOML.
+Top-level fields apply to every platform.
+The `platforms` table maps platform identifiers to overrides for fields that vary by platform.
+Fields omitted from an override inherit the corresponding top-level field."#
             .into(),
     );
     schema
@@ -259,6 +261,30 @@ pub(crate) struct DependencyTableEntry {
     pub path: Option<String>,
     /// A commit SHA or tag to check out, separate from `version`.
     pub rev: Option<String>,
+}
+
+/// Overrides for one platform identifier.
+///
+/// Fields omitted from an override inherit the corresponding top-level field.
+/// Dependency entries add to or replace top-level entries with the same name.
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+pub(crate) struct PlatformOverrides {
+    /// Runtime Lua dependencies.
+    pub dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
+    /// Build-time Lua dependencies.
+    pub build_dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
+    /// System dependencies keyed by name.
+    pub external_dependencies:
+        Option<std::collections::BTreeMap<String, crate::rockspec::external_dependency::Spec>>,
+    /// Test-time Lua dependencies.
+    pub test_dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
+    /// Build specification overrides.
+    pub build: Option<crate::rockspec::build::internal::Spec>,
+    /// Test specification overrides.
+    pub test: Option<crate::rockspec::test::internal::Spec>,
+    /// Deployment option overrides.
+    pub deploy: Option<crate::rockspec::deploy::Spec>,
 }
 
 /// A `build.modules` entry: a source path, a list of source paths, or a

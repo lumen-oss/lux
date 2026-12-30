@@ -4,7 +4,7 @@ use std::{collections::HashMap, convert::Infallible, path::PathBuf};
 use path_slash::PathBufExt;
 use serde::Deserialize;
 
-use super::{display, PerPlatform};
+use super::display;
 
 /// Can be defined in a [platform-agnostic](https://github.com/luarocks/luarocks/wiki/platform-agnostic-external-dependencies) manner
 #[derive(Debug, PartialEq, Clone, Deserialize, Default)]
@@ -47,18 +47,6 @@ impl platform::PartialOverride for HashMap<String, Spec> {
             }
         }
         Ok(result)
-    }
-}
-
-impl platform::Overridable for HashMap<String, Spec> {
-    type Err = Infallible;
-
-    fn on_nil<T>() -> Result<super::PerPlatform<T>, <Self as platform::Overridable>::Err>
-    where
-        T: platform::Overridable,
-        T: Default,
-    {
-        Ok(PerPlatform::default())
     }
 }
 

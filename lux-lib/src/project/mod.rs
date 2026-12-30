@@ -1007,6 +1007,21 @@ type = "builtin"
 
     #[tokio::test]
     async fn test_extra_rockspec_parsing() {
+        fn plattest_paths(build: &rockspec::build::Spec) -> &rockspec::build::backend::ModulePaths {
+            let Some(rockspec::build::backend::Spec::Builtin(builtin)) = &build.backend else {
+                panic!("expected builtin backend");
+            };
+            let module = "plattest"
+                .parse::<rockspec::build::backend::Module>()
+                .unwrap();
+            let Some(rockspec::build::backend::ModuleSpec::ModulePaths(paths)) =
+                builtin.modules.get(&module)
+            else {
+                panic!("expected plattest module paths");
+            };
+            paths
+        }
+
         let sample_project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources/test/sample-projects/extra-rockspec/");
         let project_root = assert_fs::TempDir::new().unwrap();
@@ -1021,6 +1036,16 @@ type = "builtin"
         let rocks = project.toml().into_remote(None).unwrap();
 
         assert_eq!(rocks.package().to_string(), "custom-package");
+
+        let build_rockspec = project.build_rockspec().unwrap();
+        for build in [rocks.build(), build_rockspec.build()] {
+            let unix = plattest_paths(build.get(&rockspec::platform::Identifier::Unix));
+            assert_eq!(unix.sources, vec![PathBuf::from("src/plattest.c")]);
+            assert_eq!(unix.libraries, vec![PathBuf::from("m")]);
+            let windows = plattest_paths(build.get(&rockspec::platform::Identifier::Windows));
+            assert_eq!(windows.sources, vec![PathBuf::from("src/plattest.c")]);
+            assert!(windows.libraries.is_empty());
+        }
     }
 
     #[tokio::test]
