@@ -245,12 +245,8 @@ impl Rockspec for Local {
             .version_template
             .try_generate(lux_toml_dir, None)
             .map_err(Error::from)?;
-        let source = self
-            .internal
-            .source_template
-            .try_generate(lux_toml_dir, &self.package, &version)
-            .map_err(Error::from)?;
-        Ok(self.render_rockspec(&version, Some(source.display_lua()))?)
+        let source = render::source(&self.internal, &version).map_err(Error::from)?;
+        Ok(self.render_rockspec(&version, Some(source))?)
     }
 }
 

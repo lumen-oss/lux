@@ -14,13 +14,11 @@ use crate::{
         FlushLockfileError, IntegrityError, LockedPackage, LockedPackageLockType, Lockfile,
         PackageSyncSpec, ReadOnly, ReadWrite, SyncStrategy,
     },
-    luarocks::installation::LUAROCKS_VERSION,
     operations::install,
     operations::{gen_luarc, gen_luaurc},
     package::db::PackageDB,
-    pipeline::resolve::luarocks_build_backend_name,
     project,
-    rockspec::{self, lua_dependency, Rockspec},
+    rockspec::{self, lua_dependency, platform, Rockspec},
     tree::{self, InstallTree},
     workspace::{self, TreeError, Workspace},
 };
@@ -290,63 +288,29 @@ impl<'a, 'b> SyncPackages<'a, 'b> {
     }
 
     fn gather(self) -> Result<Vec<lua_dependency::Spec>, Error> {
+        let platform = platform::Identifier::default();
         let mut packages = Vec::new();
+        let mut extra_packages = self.args.extra_packages.clone();
         for project in self.args.workspace.members() {
             let toml = project.toml().into_local()?;
-            match self.lock_type {
-                LockedPackageLockType::Regular => {
-                    packages.extend(toml.dependencies().current_platform().clone())
-                }
-                LockedPackageLockType::Build => {
-                    packages.extend(toml.build_dependencies().current_platform().clone())
-                }
-                LockedPackageLockType::Test => {
-                    packages.extend(toml.test_dependencies().current_platform().clone())
-                }
-            }
-        }
-
-        let mut extra_packages = self.args.extra_packages.clone();
-        match self.lock_type {
-            LockedPackageLockType::Build => {
-                for project in self.args.workspace.members() {
-                    let toml = project.toml().into_local()?;
-                    if let Some(backend) = luarocks_build_backend_name(&toml) {
-                        extra_packages.push(backend.into());
-                        if cfg!(target_family = "unix") {
-                            let luarocks = unsafe {
-                                package::Req::new_unchecked(
-                                    "luarocks".into(),
-                                    Some(LUAROCKS_VERSION.into()),
-                                )
-                            };
-                            extra_packages.push(luarocks);
-                        }
-                    }
-                }
-            }
-            LockedPackageLockType::Test => {
-                for project in self.args.workspace.members() {
-                    let toml = project.toml().into_local()?;
-                    for test_dep in toml
-                        .test()
-                        .current_platform()
-                        .test_dependencies(project)
-                        .iter()
-                        .filter(|test_dep| {
-                            !toml
-                                .test_dependencies()
-                                .current_platform()
-                                .iter()
-                                .any(|dep| dep.name() == test_dep.name())
-                        })
-                        .cloned()
-                    {
-                        extra_packages.push(test_dep);
-                    }
-                }
-            }
-            LockedPackageLockType::Regular => {}
+            let (kind, dependencies) = match self.lock_type {
+                LockedPackageLockType::Regular => (
+                    super::DependencyKind::Regular,
+                    toml.dependencies().get(&platform),
+                ),
+                LockedPackageLockType::Build => (
+                    super::DependencyKind::Build,
+                    toml.build_dependencies().get(&platform),
+                ),
+                LockedPackageLockType::Test => (
+                    super::DependencyKind::Test,
+                    toml.test_dependencies().get(&platform),
+                ),
+            };
+            packages.extend(dependencies.clone());
+            extra_packages.extend(super::implicit_dependencies(
+                &toml, project, kind, &platform,
+            ));
         }
 
         Ok(packages

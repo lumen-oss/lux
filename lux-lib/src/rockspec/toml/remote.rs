@@ -5,7 +5,7 @@ use ssri::Integrity;
 
 use crate::hash::HasIntegrity;
 use crate::package;
-use crate::rockspec::{self, display::AsLuaKV, Rockspec};
+use crate::rockspec::{self, Rockspec};
 
 use super::local::Local;
 use super::render;
@@ -26,13 +26,7 @@ impl Remote {
     }
 
     fn generate_source(&self) -> Result<rockspec::display::LuaKV, Error> {
-        let lux_toml_dir = &self.local.internal.lux_toml_dir;
-        self.local
-            .internal
-            .source_template
-            .try_generate(lux_toml_dir, &self.local.internal.package, self.version())
-            .map_err(Error::from)
-            .map(|source| source.display_lua())
+        render::source(&self.local.internal, self.version()).map_err(Error::from)
     }
 }
 

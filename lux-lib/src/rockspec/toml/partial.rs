@@ -281,6 +281,9 @@ foo = "1.0"
 
 [platforms.unix.build.modules."foo.core"]
 libraries = ["ssl"]
+
+[platforms.unix.source]
+url = "https://example.com/unix/$(PACKAGE)-$(VERSION).tar.gz"
 "#))
     )]
     pub(crate) platforms: rockspec::platform::Spec,
@@ -309,6 +312,16 @@ impl HasIntegrity for Partial {
 }
 
 impl Partial {
+    pub(super) fn source_templates(&self) -> rockspec::PerPlatform<RockSourceTemplate> {
+        match self
+            .platforms
+            .resolve(&self.source_template, |overrides| overrides.source.as_ref())
+        {
+            Ok(templates) => templates,
+            Err(err) => match err {},
+        }
+    }
+
     pub(crate) fn new(name: &str, str: &str, lux_toml_dir: PathBuf) -> Result<Self, TomlDeError> {
         let mut this: Self = crate::project::parse_toml(name, str)?;
         this.lux_toml_dir = lux_toml_dir.to_path_buf();

@@ -270,21 +270,23 @@ pub(crate) struct DependencyTableEntry {
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 pub(crate) struct PlatformOverrides {
+    /// Source retrieval overrides. Omitted fields inherit the top-level `source` template.
+    pub source: Option<rockspec::toml::RockSourceTemplate>,
     /// Runtime Lua dependencies.
     pub dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
     /// Build-time Lua dependencies.
     pub build_dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
     /// System dependencies keyed by name.
     pub external_dependencies:
-        Option<std::collections::BTreeMap<String, crate::rockspec::external_dependency::Spec>>,
+        Option<std::collections::BTreeMap<String, rockspec::external_dependency::Spec>>,
     /// Test-time Lua dependencies.
     pub test_dependencies: Option<std::collections::BTreeMap<String, DependencyEntry>>,
     /// Build specification overrides.
-    pub build: Option<crate::rockspec::build::internal::Spec>,
+    pub build: Option<rockspec::build::internal::Spec>,
     /// Test specification overrides.
-    pub test: Option<crate::rockspec::test::internal::Spec>,
+    pub test: Option<rockspec::test::internal::Spec>,
     /// Deployment option overrides.
-    pub deploy: Option<crate::rockspec::deploy::Spec>,
+    pub deploy: Option<rockspec::deploy::Spec>,
 }
 
 /// A `build.modules` entry: a source path, a list of source paths, or a

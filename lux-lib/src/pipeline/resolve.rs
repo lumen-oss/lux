@@ -15,26 +15,30 @@ use crate::{
     build,
     config::Config,
     lockfile::{
-        LockedPackage, LockedPackageLockType, OptState, PinnedState, RemotePackageSourceUrl,
+        LockedPackage, LockedPackageLockType, OptState, PackageLock, PinnedState,
+        RemotePackageSourceUrl,
     },
     operations::install,
     package::db::PackageDB,
-    rockspec::Rockspec,
+    rockspec::{platform, Rockspec},
     tree::EntryType,
 };
 
 use super::{
     discover::{self, Discover, FoundPackage},
-    materialise::PackageSource,
+    materialise::{Error as MaterialiseError, Materialise, MaterialisedPackage, PackageSource},
     Artifacts,
 };
 
 /// The build dependencies of a rockspec that still need to be installed, with the
 /// LuaRocks build backend (if any) first.
-pub(crate) fn build_dependencies_to_install<R: Rockspec>(rockspec: &R) -> Vec<package::Name> {
+pub(crate) fn build_dependencies_to_install<R: Rockspec>(
+    rockspec: &R,
+    platform: &platform::Identifier,
+) -> Vec<package::Name> {
     let mut names = rockspec
         .build_dependencies()
-        .current_platform()
+        .get(platform)
         .iter()
         .filter(|dep| {
             !matches!(
@@ -47,20 +51,10 @@ pub(crate) fn build_dependencies_to_install<R: Rockspec>(rockspec: &R) -> Vec<pa
         .map(|dep| dep.name().clone())
         .collect_vec();
 
-    if let Some(backend) = luarocks_build_backend_name(rockspec) {
+    if let Some(backend) = rockspec.luarocks_build_backend_name(platform) {
         names.insert(0, backend);
     }
     names
-}
-
-/// The name of the luarocks build backend rock required to build this rockspec (if any).
-pub(crate) fn luarocks_build_backend_name<R: Rockspec>(rockspec: &R) -> Option<package::Name> {
-    match &rockspec.build().current_platform().backend {
-        Some(rockspec::build::backend::Spec::LuaRock(backend)) => {
-            Some(package::Name::new(format!("luarocks-build-{backend}")))
-        }
-        _ => None,
-    }
 }
 
 pub(crate) struct ResolvedPackage {
@@ -85,6 +79,9 @@ pub enum Error {
     CyclicDependency(String),
     #[error(transparent)]
     Join(#[from] tokio::task::JoinError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Materialise(#[from] MaterialiseError),
 }
 
 impl From<discover::Error> for Error {
@@ -104,6 +101,8 @@ pub(crate) struct ResolvePackageDependencies<'a> {
     pub(crate) packages: Artifacts<Vec<install::Spec>>,
     #[builder(default)]
     pub(crate) installed: HashMap<LockedPackageLockType, Vec<LockedPackage>>,
+    #[builder(default)]
+    pub(crate) platform: platform::Identifier,
 }
 
 impl<State> ResolvePackageDependenciesBuilder<'_, State>
@@ -135,10 +134,57 @@ where
 {
     pub(crate) async fn resolve(self) -> Result<ResolvedArtifacts, Error> {
         let args = self._build();
-        Resolver::new(args.package_db, args.config, args.installed)
+        Resolver::new(args.package_db, args.config, args.platform, args.installed)
             .run(args.packages)
             .await
     }
+}
+
+pub(crate) async fn lock_sections(
+    config: &Config,
+    platform: &platform::Identifier,
+    roots: Artifacts<Vec<install::Spec>>,
+    package_db: PackageDB,
+) -> Result<Artifacts<PackageLock>, Error> {
+    let Artifacts {
+        regular,
+        build,
+        test,
+    } = roots;
+    let mut resolve =
+        ResolvePackageDependencies::new(package_db, config).platform(platform.clone());
+    if let Some(roots) = regular {
+        resolve = resolve.packages(roots);
+    }
+    if let Some(roots) = build {
+        resolve = resolve.build_packages(roots);
+    }
+    if let Some(roots) = test {
+        resolve = resolve.test_packages(roots);
+    }
+    let resolved = resolve.resolve().await?;
+    let artifacts = Materialise::new(config)
+        .platform(platform.clone())
+        .resolved(resolved)
+        .materialise()
+        .await?;
+    let Artifacts {
+        regular,
+        build,
+        test,
+    } = artifacts;
+    let lock_from_artifacts = |packages: HashMap<locked_package::ID, MaterialisedPackage>| {
+        PackageLock::from_packages(
+            packages
+                .into_values()
+                .map(|package| (package.package, package.entry_type)),
+        )
+    };
+    Ok(Artifacts {
+        regular: regular.map(lock_from_artifacts),
+        build: build.map(lock_from_artifacts),
+        test: test.map(lock_from_artifacts),
+    })
 }
 
 /// Identifies a single discovery request. Two requests with the same key resolve to the
@@ -173,6 +219,7 @@ struct Node {
 struct Resolver {
     package_db: PackageDB,
     config: Arc<Config>,
+    platform: platform::Identifier,
     max_concurrent: usize,
     joinset: JoinSet<(RequestKey, install::Spec, Result<FoundPackage, Error>)>,
     pending: VecDeque<(RequestKey, install::Spec)>,
@@ -187,12 +234,14 @@ impl Resolver {
     fn new(
         package_db: PackageDB,
         config: &Config,
+        platform: platform::Identifier,
         installed: HashMap<LockedPackageLockType, Vec<LockedPackage>>,
     ) -> Self {
         Self::with_max_concurrent(
             package_db,
             Arc::new(config.clone()),
             config.max_jobs(),
+            platform,
             installed,
         )
     }
@@ -201,11 +250,13 @@ impl Resolver {
         package_db: PackageDB,
         config: Arc<Config>,
         max_concurrent: usize,
+        platform: platform::Identifier,
         installed: HashMap<LockedPackageLockType, Vec<LockedPackage>>,
     ) -> Self {
         Self {
             package_db,
             config,
+            platform,
             max_concurrent,
             joinset: JoinSet::new(),
             pending: VecDeque::new(),
@@ -293,11 +344,11 @@ impl Resolver {
 
         let mut child_specs: Vec<(bool, RequestKey, install::Spec)> = Vec::new();
         if !is_binary {
-            for child_spec in build_dependency_specs(&found.rockspec, &spec) {
+            for child_spec in build_dependency_specs(&found.rockspec, &spec, &self.platform) {
                 push_child(&mut child_specs, true, section, child_spec);
             }
         }
-        for dependency in found.rockspec.dependencies().current_platform() {
+        for dependency in found.rockspec.dependencies().get(&self.platform) {
             let child_spec =
                 install::Spec::new(dependency.package_req().clone(), EntryType::DependencyOnly)
                     .build_behaviour(build::Behaviour::Ignore)
@@ -515,13 +566,14 @@ fn detect_cycles(nodes: &HashMap<RequestKey, Node>) -> Result<(), Error> {
 fn build_dependency_specs(
     rockspec: &rockspec::lua::Remote,
     parent: &install::Spec,
+    platform: &platform::Identifier,
 ) -> Vec<install::Spec> {
-    build_dependencies_to_install(rockspec)
+    build_dependencies_to_install(rockspec, platform)
         .into_iter()
         .filter_map(|name| {
             rockspec
                 .build_dependencies()
-                .current_platform()
+                .get(platform)
                 .iter()
                 .find(|dep| dep.name() == &name)
                 .map(|dep| {
@@ -654,14 +706,19 @@ mod tests {
             rockspec("d", &[]),
         ]);
 
-        let resolved =
-            match Resolver::with_max_concurrent(packages, test_config(), 8, HashMap::new())
-                .run(roots(install_spec("a")))
-                .await
-            {
-                Ok(resolved) => resolved,
-                Err(err) => panic!("resolution failed: {err}"),
-            };
+        let resolved = match Resolver::with_max_concurrent(
+            packages,
+            test_config(),
+            8,
+            platform::Identifier::default(),
+            HashMap::new(),
+        )
+        .run(roots(install_spec("a")))
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(err) => panic!("resolution failed: {err}"),
+        };
 
         assert_eq!(resolved.regular.as_ref().map(|rocks| rocks.len()), Some(4));
     }
@@ -672,10 +729,16 @@ mod tests {
         let installed =
             HashMap::from([(LockedPackageLockType::Regular, vec![installed_package("d")])]);
 
-        let resolved = Resolver::with_max_concurrent(packages, test_config(), 8, installed)
-            .run(roots(install_spec("a")))
-            .await
-            .unwrap();
+        let resolved = Resolver::with_max_concurrent(
+            packages,
+            test_config(),
+            8,
+            platform::Identifier::default(),
+            installed,
+        )
+        .run(roots(install_spec("a")))
+        .await
+        .unwrap();
 
         assert_eq!(resolved.regular.as_ref().map(|rocks| rocks.len()), Some(1));
     }
@@ -684,9 +747,15 @@ mod tests {
     async fn cyclic_dependencies_are_rejected() {
         let packages = local_packages(&[rockspec("a", &["b"]), rockspec("b", &["a"])]);
 
-        let result = Resolver::with_max_concurrent(packages, test_config(), 8, HashMap::new())
-            .run(roots(install_spec("a")))
-            .await;
+        let result = Resolver::with_max_concurrent(
+            packages,
+            test_config(),
+            8,
+            platform::Identifier::default(),
+            HashMap::new(),
+        )
+        .run(roots(install_spec("a")))
+        .await;
 
         assert!(matches!(result, Err(Error::CyclicDependency(_))));
     }

@@ -28,10 +28,10 @@ use crate::{
     package::db::PackageDB,
     pipeline::{
         materialise::{Error as MaterialiseError, Materialise, MaterialisedPackage, PackageSource},
-        resolve::{self, luarocks_build_backend_name, ResolvePackageDependencies},
+        resolve::{self, ResolvePackageDependencies},
         Artifacts,
     },
-    rockspec::Rockspec,
+    rockspec::{platform, Rockspec},
     tree::EntryType,
     workspace::{self, Workspace},
 };
@@ -237,6 +237,7 @@ async fn gather_install_specs(
         Target::Rockspec(_) => PackageDB::from_config(config).await?,
     };
 
+    let platform = platform::Identifier::default();
     let mut install_specs: Artifacts<Vec<install::Spec>> = Artifacts::default();
     for lock_type in LockedPackageLockType::iter() {
         let specs = install_specs
@@ -246,12 +247,13 @@ async fn gather_install_specs(
             Target::Workspace(workspace) => {
                 for project in workspace.members() {
                     let toml = project.toml().into_local()?;
-                    push_dependencies(&lock_type, &toml, specs)?;
+                    push_dependencies(&lock_type, &toml, specs, &platform)?;
                     if lock_type == LockedPackageLockType::Test {
+                        let test_dependencies = toml.test_dependencies().get(&platform);
                         specs.extend(
                             toml.test()
-                                .current_platform()
-                                .test_dependencies(project)
+                                .get(&platform)
+                                .test_dependencies(project, test_dependencies)
                                 .iter()
                                 .cloned()
                                 .map(|dep| {
@@ -264,7 +266,7 @@ async fn gather_install_specs(
                 }
             }
             Target::Rockspec(rockspec) => {
-                push_dependencies(&lock_type, rockspec, specs)?;
+                push_dependencies(&lock_type, rockspec, specs, &platform)?;
             }
         }
     }
@@ -276,29 +278,30 @@ fn push_dependencies<R: Rockspec>(
     lock_type: &LockedPackageLockType,
     rockspec: &R,
     install_specs: &mut Vec<install::Spec>,
+    platform: &platform::Identifier,
 ) -> Result<(), rockspec::toml::Error> {
     let mut dependencies: Vec<package::Req> = match lock_type {
         LockedPackageLockType::Regular => rockspec
             .dependencies()
-            .current_platform()
+            .get(platform)
             .iter()
             .map(|dep| dep.package_req().clone())
             .collect_vec(),
         LockedPackageLockType::Test => rockspec
             .test_dependencies()
-            .current_platform()
+            .get(platform)
             .iter()
             .map(|dep| dep.package_req().clone())
             .collect_vec(),
         LockedPackageLockType::Build => rockspec
             .build_dependencies()
-            .current_platform()
+            .get(platform)
             .iter()
             .map(|dep| dep.package_req().clone())
             .collect_vec(),
     };
     if *lock_type == LockedPackageLockType::Build {
-        if let Some(backend) = luarocks_build_backend_name(rockspec) {
+        if let Some(backend) = rockspec.luarocks_build_backend_name(platform) {
             dependencies.insert(0, backend.into());
         }
     }
