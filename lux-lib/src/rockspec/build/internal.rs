@@ -6,8 +6,8 @@ use super::super::platform::PartialOverride;
 use super::backend::builtin::internal::{
     ModulePathsMissingSources, ModuleSpec, ModuleSpecAmbiguousPlatformOverride,
 };
-use super::backend::ParseLuaModuleError;
 use super::*;
+use crate::lua::module::ParseError;
 
 #[derive(Error, Debug, Diagnostic)]
 #[non_exhaustive]
@@ -25,7 +25,7 @@ pub enum Error {
     ModulePathsMissingSources(#[from] ModulePathsMissingSources),
     #[error(transparent)]
     #[diagnostic(transparent)]
-    ParseLuaModuleError(#[from] ParseLuaModuleError),
+    ParseLuaModule(#[from] ParseError),
 }
 
 #[derive(Debug, PartialEq, Deserialize, Default, Clone, lux_macros::AsLuaKV)]

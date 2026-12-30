@@ -7,7 +7,7 @@ mod rust_binary;
 mod rust_mlua;
 mod treesitter;
 
-pub use builtin::{Builtin, Module, ModulePaths, ModuleSpec, ParseLuaModuleError};
+pub use builtin::{Builtin, ModulePaths, ModuleSpec};
 pub use cmake::CMake;
 pub use make::Make;
 pub use rust_binary::RustBinary;

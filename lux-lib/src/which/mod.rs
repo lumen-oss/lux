@@ -3,7 +3,7 @@ use std::{io, path::PathBuf};
 
 use crate::{
     config::Config,
-    lua, rockspec,
+    lua,
     tree::{self, InstallTree},
 };
 use bon::Builder;
@@ -16,7 +16,7 @@ use thiserror::Error;
 #[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
 pub struct Which<'a> {
     #[builder(start_fn)]
-    module: rockspec::build::backend::Module,
+    module: lua::Module,
     #[builder(start_fn)]
     config: &'a Config,
     #[builder(field)]
@@ -58,7 +58,7 @@ pub enum Error {
     #[diagnostic(transparent)]
     LuaVersion(#[from] lua::version::Error),
     #[error("lua module {0} not found.")]
-    ModuleNotFound(rockspec::build::backend::Module),
+    ModuleNotFound(lua::Module),
 }
 
 fn do_search(which: Which<'_>) -> Result<PathBuf, Error> {
@@ -133,12 +133,9 @@ mod tests {
             .build()
             .unwrap();
 
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("foo.bar").unwrap(),
-            &config,
-        )
-        .search()
-        .unwrap();
+        let result = Which::new(lua::Module::from_str("foo.bar").unwrap(), &config)
+            .search()
+            .unwrap();
         assert_eq!(result.file_name().unwrap().to_string_lossy(), "bar.lua");
         assert_eq!(
             result
@@ -149,12 +146,9 @@ mod tests {
                 .to_string_lossy(),
             "foo"
         );
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("bat.baz").unwrap(),
-            &config,
-        )
-        .search()
-        .unwrap();
+        let result = Which::new(lua::Module::from_str("bat.baz").unwrap(), &config)
+            .search()
+            .unwrap();
         assert_eq!(result.file_name().unwrap().to_string_lossy(), "baz.so");
         assert_eq!(
             result
@@ -165,33 +159,21 @@ mod tests {
                 .to_string_lossy(),
             "bat"
         );
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("hello").unwrap(),
-            &config,
-        )
-        .search()
-        .unwrap();
+        let result = Which::new(lua::Module::from_str("hello").unwrap(), &config)
+            .search()
+            .unwrap();
         assert_eq!(result.file_name().unwrap().to_string_lossy(), "hello.luau");
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("extra").unwrap(),
-            &config,
-        )
-        .search()
-        .unwrap();
+        let result = Which::new(lua::Module::from_str("extra").unwrap(), &config)
+            .search()
+            .unwrap();
         assert_eq!(result.file_name().unwrap().to_string_lossy(), "init.luau");
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("foo.bar").unwrap(),
-            &config,
-        )
-        .package("lua-cjson".parse().unwrap())
-        .search();
+        let result = Which::new(lua::Module::from_str("foo.bar").unwrap(), &config)
+            .package("lua-cjson".parse().unwrap())
+            .search();
         assert!(matches!(result, Err(Error::ModuleNotFound(_))));
-        let result = Which::new(
-            rockspec::build::backend::Module::from_str("foo.bar").unwrap(),
-            &config,
-        )
-        .package("neorg@8.1.1-1".parse().unwrap())
-        .search();
+        let result = Which::new(lua::Module::from_str("foo.bar").unwrap(), &config)
+            .package("neorg@8.1.1-1".parse().unwrap())
+            .search();
         assert!(matches!(result, Err(Error::ModuleNotFound(_))));
     }
 }

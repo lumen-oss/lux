@@ -51,7 +51,7 @@ pub enum Error {
 )]
 pub(crate) fn lua_module(
     source: &PathBuf,
-    target_module: &rockspec::build::backend::Module,
+    target_module: &lua::Module,
     target_dir: &Path,
 ) -> Result<(), fs::Error> {
     // Some rockspecs abuse `install.lua` to install non-lua files, such as teal (`.tl`) files.

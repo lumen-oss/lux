@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     hash::HasIntegrity,
+    lua,
     rockspec::{lua_dependency, Rockspec},
     ROCKSPEC_FUEL_LIMIT,
 };
@@ -452,7 +453,7 @@ impl Remote {
         package_spec: package::Spec,
         source_spec: source::Spec,
         dependencies: Vec<lua_dependency::Spec>,
-        modules: HashMap<build::backend::Module, build::backend::ModuleSpec>,
+        modules: HashMap<lua::Module, build::backend::ModuleSpec>,
     ) -> Self {
         let version = package_spec.version().clone();
         let rockspec_format = Format::default();
@@ -521,7 +522,7 @@ build = {{
     )
 }
 
-fn modules_lua(modules: &HashMap<build::backend::Module, build::backend::ModuleSpec>) -> String {
+fn modules_lua(modules: &HashMap<lua::Module, build::backend::ModuleSpec>) -> String {
     let mut entries: Vec<_> = modules.iter().collect();
     entries.sort_by_key(|(module, _)| module.as_str());
     display::LuaValue::Table(
@@ -994,11 +995,11 @@ mod tests {
         ));
         let install_lua_spec = rockspec.local.build.default.install.lua;
         let foo_bar_path = install_lua_spec
-            .get(&build::backend::Module::from_str("foo.bar").unwrap())
+            .get(&lua::Module::from_str("foo.bar").unwrap())
             .unwrap();
         assert_eq!(*foo_bar_path, PathBuf::from("src/bar.lua"));
         let foo_path = install_lua_spec
-            .get(&build::backend::Module::from_str("foo").unwrap())
+            .get(&lua::Module::from_str("foo").unwrap())
             .unwrap();
         assert_eq!(*foo_path, PathBuf::from("foo.lua"));
         let foo_bar_path = rockspec
@@ -1434,7 +1435,7 @@ mod tests {
             win32.backend,
             Some(build::backend::Spec::Builtin(build::backend::Builtin {
                 modules: vec![(
-                    build::backend::Module::from_str("cjson").unwrap(),
+                    lua::Module::from_str("cjson").unwrap(),
                     build::backend::ModuleSpec::ModulePaths(build::backend::ModulePaths {
                         sources: vec!["lua_cjson.c".into(), "strbuf.c".into(), "fpconv.c".into()],
                         libraries: Vec::default(),
@@ -1499,13 +1500,13 @@ mod tests {
             &build_spec.backend
         {
             assert_eq!(
-                modules.get(&build::backend::Module::from_str("system.init").unwrap()),
+                modules.get(&lua::Module::from_str("system.init").unwrap()),
                 Some(&build::backend::ModuleSpec::SourcePath(
                     "system/init.lua".into()
                 ))
             );
             assert_eq!(
-                modules.get(&build::backend::Module::from_str("system.core").unwrap()),
+                modules.get(&lua::Module::from_str("system.core").unwrap()),
                 Some(&build::backend::ModuleSpec::ModulePaths(
                     build::backend::ModulePaths {
                         sources: vec![
@@ -1533,7 +1534,7 @@ mod tests {
             .backend
         {
             if let build::backend::ModuleSpec::ModulePaths(paths) = modules
-                .get(&build::backend::Module::from_str("system.core").unwrap())
+                .get(&lua::Module::from_str("system.core").unwrap())
                 .unwrap()
             {
                 assert_eq!(paths.libraries, luasystem_expected_windows_libraries());
@@ -1546,7 +1547,7 @@ mod tests {
             .backend
         {
             if let build::backend::ModuleSpec::ModulePaths(paths) = modules
-                .get(&build::backend::Module::from_str("system.core").unwrap())
+                .get(&lua::Module::from_str("system.core").unwrap())
                 .unwrap()
             {
                 assert_eq!(paths.libraries, luasystem_expected_windows_libraries());
