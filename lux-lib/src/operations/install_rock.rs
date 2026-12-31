@@ -122,7 +122,7 @@ fn root_file_name(name: &str) -> Option<&str> {
     Some(name)
 }
 
-/// Installs a packed rock into a [`Tree`] without building it.
+/// Installs a packed rock into a [`Tree`].
 #[derive(Builder)]
 #[builder(start_fn = new, finish_fn(name = _build, vis = ""))]
 pub struct InstallRock<'a> {

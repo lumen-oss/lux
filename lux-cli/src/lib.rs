@@ -279,7 +279,7 @@ pub enum Commands {
     /// Install a local rockspec for use on the system.
     #[command(arg_required_else_help = true)]
     InstallRockspec(InstallRockspec),
-    /// Install a local packed rock without rebuilding it.
+    /// Install a local prebuilt packed rock.
     #[command(arg_required_else_help = true)]
     InstallRock(InstallRock),
     /// Manually install and manage Lua headers for various Lua versions.

@@ -14,7 +14,7 @@ pub struct InstallRock {
     pin: bool,
 }
 
-/// Install a packed rock into the user tree without rebuilding it.
+/// Install a packed rock into the user tree.
 pub async fn install_rock(data: InstallRock, config: Config) -> Result<()> {
     let pin = PinnedState::from(data.pin);
 
