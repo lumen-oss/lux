@@ -242,9 +242,10 @@ mod tests {
     }
 
     fn config_for(tree_dir: &Path) -> Config {
+        let lua_version = lua::detect::installed_version().or(Some(lua::Version::Lua51));
         config::Builder::new()
             .unwrap()
-            .lua_version(Some(lua::Version::Lua51))
+            .lua_version(lua_version)
             .user_tree(Some(tree_dir.to_path_buf()))
             .build()
             .unwrap()
@@ -297,7 +298,9 @@ mod tests {
             .await
             .unwrap();
 
-        let tree = config.user_tree(lua::Version::Lua51).unwrap();
+        let tree = config
+            .user_tree(config.lua_version().unwrap().clone())
+            .unwrap();
         let lockfile = tree.lockfile().unwrap();
         let pkg = lockfile
             .entrypoint(&package::Name::from("sample-project"))
@@ -331,7 +334,9 @@ mod tests {
             .await
             .unwrap();
 
-        let tree = config.user_tree(lua::Version::Lua51).unwrap();
+        let tree = config
+            .user_tree(config.lua_version().unwrap().clone())
+            .unwrap();
         let lockfile = tree.lockfile().unwrap();
         let pkg = lockfile
             .entrypoint(&package::Name::from("sample-project"))
@@ -376,9 +381,10 @@ build = { type = "builtin" }
         );
 
         let tree_dir = TempDir::new().unwrap();
+        let lua_version = lua::detect::installed_version().or(Some(lua::Version::Lua51));
         let config = config::Builder::new()
             .unwrap()
-            .lua_version(Some(lua::Version::Lua51))
+            .lua_version(lua_version)
             .user_tree(Some(tree_dir.to_path_buf()))
             .vendor_dir(Some(vendor_dir.path().to_path_buf()))
             .build()
@@ -390,7 +396,9 @@ build = { type = "builtin" }
             .await
             .unwrap();
 
-        let tree = config.user_tree(lua::Version::Lua51).unwrap();
+        let tree = config
+            .user_tree(config.lua_version().unwrap().clone())
+            .unwrap();
         let lockfile = tree.lockfile().unwrap();
         let pkg = lockfile.entrypoint(&package::Name::from("myrock")).unwrap();
         assert_eq!(pkg.version().to_string(), "1.0.0-1");
