@@ -4,6 +4,7 @@ pub(crate) mod wally;
 use crate::package;
 use crate::remote;
 use crate::rockspec;
+use bytes::Bytes;
 use std::path::PathBuf;
 
 use bon::Builder;
@@ -59,6 +60,19 @@ impl FoundPackage {
             remote,
             rockspec,
             artifact: Some(PackageSource::SourceDir(root_dir)),
+        }
+    }
+
+    pub(crate) fn from_packed_rock(rockspec: rockspec::lua::Remote, rock_bytes: Bytes) -> Self {
+        let remote = remote::Package::new(
+            package::Spec::new(rockspec.package().clone(), rockspec.version().clone()),
+            remote::package::Source::Local,
+            None,
+        );
+        Self {
+            remote,
+            rockspec,
+            artifact: Some(PackageSource::Archive(rock_bytes)),
         }
     }
 }
