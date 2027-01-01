@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.4](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.3...lux-lib-v0.79.4) `lux-lib` - 2027-01-01
+
+### Added
+- *(install)* `install-rock` command for local packed rocks ([#2355](https://github.com/lumen-oss/lux/pull/2355))
+
 ## [0.79.3](https://github.com/lumen-oss/lux/compare/lux-lib-v0.79.2...lux-lib-v0.79.3) `lux-lib` - 2026-12-28
 
 ### Dependencies
