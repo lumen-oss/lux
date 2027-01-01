@@ -3,10 +3,12 @@ use lux_lib::rockspec;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use itertools::Itertools;
 use lux_lib::{
     config::Config,
     package::db::PackageDB,
-    upload::{Mode, PreparedRockspec, ProjectUpload, RockspecUpload},
+    project::Project,
+    upload::{Mode, PrepareProject, PreparedRockspec, PreparedUpload, RockspecUpload, TestInstall},
     workspace::Workspace,
 };
 
@@ -37,6 +39,11 @@ pub struct Upload {
     #[arg(long)]
     dry_run: bool,
 
+    /// Install the package into a temporary directory first, and only upload it if that succeeds.{n}
+    /// This downloads the source that the rockspec points to, so it must already be published.
+    #[arg(long)]
+    test_install: bool,
+
     /// The output format.
     #[arg(long, default_value = "text", value_enum, ignore_case = true)]
     output_format: OutputFormat,
@@ -60,37 +67,46 @@ pub async fn upload(data: Upload, config: Config) -> Result<()> {
     }
 
     let workspace = Workspace::current_or_err()?;
+    let projects: Vec<&Project> = match &data.package {
+        Some(package) => vec![workspace.select_member(package)?],
+        None => workspace.members().into_iter().collect(),
+    };
 
     let package_db = PackageDB::from_config(&config).await?;
+    let mut prepared = Vec::new();
+    for project in projects {
+        prepared.push(
+            PrepareProject::new()
+                .project(project)
+                .config(&config)
+                .package_db(&package_db)
+                .prepare()
+                .await?,
+        );
+    }
+
+    if data.test_install {
+        let rockspecs = prepared
+            .iter()
+            .map(|prepared| rockspec::lua::Remote::new(&prepared.content))
+            .try_collect()?;
+        test_install(rockspecs, &config).await?;
+    }
+
+    // 2FA codes are short-lived, so don't ask for one before the package is ready to upload.
     let tfa_code = tfa_code_from_args_or_secret(&data, &config)?;
     let mut reports = Vec::new();
-    if let Some(ref package) = data.package {
-        let project = workspace.select_member(package)?;
-        let project_upload = ProjectUpload::new()
-            .project(project)
+    for rockspec in prepared {
+        let upload = PreparedUpload::new()
+            .rockspec(rockspec)
             .config(&config)
-            .maybe_tfa_code(tfa_code)
-            .package_db(&package_db)
+            .maybe_tfa_code(tfa_code.clone())
             .mode(mode);
 
         #[cfg(feature = "gpgme")]
-        let project_upload = project_upload.sign_protocol(data.sign_protocol.clone());
+        let upload = upload.sign_protocol(data.sign_protocol.clone());
 
-        reports.push(project_upload.upload_to_luarocks().await?);
-    } else {
-        for project in workspace.members() {
-            let project_upload = ProjectUpload::new()
-                .project(project)
-                .config(&config)
-                .maybe_tfa_code(tfa_code.clone())
-                .package_db(&package_db)
-                .mode(mode);
-
-            #[cfg(feature = "gpgme")]
-            let project_upload = project_upload.sign_protocol(data.sign_protocol.clone());
-
-            reports.push(project_upload.upload_to_luarocks().await?);
-        }
+        reports.push(upload.upload_to_luarocks().await?);
     }
 
     if matches!(mode, Mode::DryRun) {
@@ -107,6 +123,9 @@ async fn upload_rockspec(
 ) -> Result<PreparedRockspec> {
     let content = tokio::fs::read_to_string(path).await.into_diagnostic()?;
     let rockspec = rockspec::lua::Remote::new(&content)?;
+    if data.test_install {
+        test_install(vec![rockspec.clone()], config).await?;
+    }
     let tfa_code = tfa_code_from_args_or_secret(data, config)?;
 
     let upload = RockspecUpload::new()
@@ -119,6 +138,15 @@ async fn upload_rockspec(
     let upload = upload.sign_protocol(data.sign_protocol.clone());
 
     Ok(upload.upload_to_luarocks().await?)
+}
+
+async fn test_install(rockspecs: Vec<rockspec::lua::Remote>, config: &Config) -> Result<()> {
+    TestInstall::new()
+        .rockspecs(rockspecs)
+        .config(config)
+        .install()
+        .await?;
+    Ok(())
 }
 
 fn tfa_code_from_args_or_secret(data: &Upload, config: &Config) -> Result<Option<String>> {
